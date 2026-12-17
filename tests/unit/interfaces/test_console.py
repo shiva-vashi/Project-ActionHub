@@ -34,7 +34,7 @@ def runs_json(config_dir: Path, capsys: pytest.CaptureFixture[str], *args: str) 
 
 def queued_id(config_dir: Path, capsys: pytest.CaptureFixture[str], *args: str) -> str:
     capsys.readouterr()
-    assert cli(config_dir, "run", "word-count", *args) == EXIT_OK
+    assert cli(config_dir, "run", "greet", *args) == EXIT_OK
     return capsys.readouterr().out.split()[1]
 
 
@@ -118,30 +118,30 @@ def test_tasks_lists_inputs_and_flags(config_dir: Path, capsys: pytest.CaptureFi
     # Assert
     out = capsys.readouterr().out
     assert code == EXIT_OK
-    assert "word-count" in out
-    assert "inputs: pattern; dry-run" in out
+    assert "greet" in out
+    assert "inputs: name; dry-run" in out
     assert "repo-task" not in out
 
 
 def test_run_queues_and_prints_the_run_id(config_dir: Path, capsys: pytest.CaptureFixture[str]) -> None:
     # Act
-    run_id = queued_id(config_dir, capsys, "-p", "pattern=a.txt", "--priority", "4")
+    run_id = queued_id(config_dir, capsys, "-p", "name=Ada", "--priority", "4")
 
     # Assert
     queued = runs_json(config_dir, capsys, "queue")
-    assert [(r["run_id"], r["priority"], r["params"]) for r in queued] == [(run_id, 4, {"pattern": "a.txt"})]
+    assert [(r["run_id"], r["priority"], r["params"]) for r in queued] == [(run_id, 4, {"name": "Ada"})]
     assert queued[0]["source"] == "console"
 
 
 def test_run_now_runs_here_and_exits_with_the_run_s_code(config_dir: Path, capsys: pytest.CaptureFixture[str]) -> None:
     # Act
-    code = cli(config_dir, "run", "word-count", "--now", "--params", '{"pattern": "*.txt"}')
+    code = cli(config_dir, "run", "greet", "--now", "--params", '{"name": "Ada"}')
 
     # Assert
     out = capsys.readouterr().out
     assert code == EXIT_OK
     assert "SUCCEEDED" in out
-    assert 'result: {"files": 2, "words": 5}' in out
+    assert 'result: {"greeting": "hello Ada"}' in out
 
 
 def test_run_now_with_slots_busy_stays_queued(
@@ -151,7 +151,7 @@ def test_run_now_with_slots_busy_stays_queued(
     monkeypatch.setattr(tasks, "run_here", lambda _app, _run_id: EXIT_BUSY)
 
     # Act
-    code = cli(config_dir, "run", "word-count", "--now")
+    code = cli(config_dir, "run", "greet", "--now")
 
     # Assert
     assert code == EXIT_BUSY
@@ -160,7 +160,7 @@ def test_run_now_with_slots_busy_stays_queued(
 
 def test_run_wait_timeout_without_worker_is_busy(config_dir: Path, capsys: pytest.CaptureFixture[str]) -> None:
     # Act
-    code = cli(config_dir, "run", "word-count", "--wait", "--timeout", "0.1")
+    code = cli(config_dir, "run", "greet", "--wait", "--timeout", "0.1")
 
     # Assert
     assert code == EXIT_BUSY
@@ -178,7 +178,7 @@ def test_run_wait_finished_run_prints_its_result(
     monkeypatch.setattr(tasks, "wait_for", wait_for)
 
     # Act
-    code = cli(config_dir, "run", "word-count", "--wait")
+    code = cli(config_dir, "run", "greet", "--wait")
 
     # Assert
     assert code == EXIT_OK
@@ -187,7 +187,7 @@ def test_run_wait_finished_run_prints_its_result(
 
 def test_run_now_and_wait_together_is_a_usage_error(config_dir: Path, capsys: pytest.CaptureFixture[str]) -> None:
     # Act
-    code = cli(config_dir, "run", "word-count", "--now", "--wait")
+    code = cli(config_dir, "run", "greet", "--now", "--wait")
 
     # Assert
     assert code == 2  # click's usage error
@@ -196,11 +196,11 @@ def test_run_now_and_wait_together_is_a_usage_error(config_dir: Path, capsys: py
 
 def test_run_invalid_inputs_print_one_error_line(config_dir: Path, capsys: pytest.CaptureFixture[str]) -> None:
     # Act
-    code = cli(config_dir, "run", "word-count", "-p", "unknown=1")
+    code = cli(config_dir, "run", "greet", "-p", "unknown=1")
 
     # Assert
     assert code == EXIT_FAILED
-    assert capsys.readouterr().err.startswith("Error: Invalid inputs for word-count: unknown:")
+    assert capsys.readouterr().err.startswith("Error: Invalid inputs for greet: unknown:")
 
 
 def test_run_each_scope_queues_one_run_per_scope(
@@ -250,7 +250,7 @@ def test_parse_params_bad_input_is_a_usage_error(params_json: str | None, pairs:
 
 def test_show_prints_details_and_steps(config_dir: Path, capsys: pytest.CaptureFixture[str]) -> None:
     # Arrange
-    cli(config_dir, "run", "word-count", "--now")
+    cli(config_dir, "run", "greet", "--now")
     run_id = capsys.readouterr().out.split("Queued ")[1].split()[0]
 
     # Act
@@ -261,9 +261,9 @@ def test_show_prints_details_and_steps(config_dir: Path, capsys: pytest.CaptureF
 
     # Assert
     assert text_code == EXIT_OK
-    assert "step 1 find succeeded" in text
+    assert "step 1 write succeeded" in text
     assert "tracking" in text
-    assert [s["name"] for s in shown["steps"]] == ["find", "count", "write"]
+    assert [s["name"] for s in shown["steps"]] == ["write"]
 
 
 def test_run_repo_queues_a_repo_task_run(config_dir: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -347,7 +347,7 @@ def test_run_repo_bad_request_prints_one_error_line(config_dir: Path, capsys: py
     assert "choose --now or --wait" in err
 
 
-def test_show_word_count_run_has_no_progress(config_dir: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_show_non_repo_run_has_no_progress(config_dir: Path, capsys: pytest.CaptureFixture[str]) -> None:
     # Arrange
     run_id = queued_id(config_dir, capsys)
 
@@ -488,7 +488,7 @@ def test_exit_code_of_maps_status(status: RunStatus, code: int, tmp_path: Path) 
     from helpers.app import make_app  # noqa: PLC0415
     from helpers.engine import submit  # noqa: PLC0415
 
-    record = submit(make_app(tmp_path).engine, "word-count")
+    record = submit(make_app(tmp_path).engine, "greet")
     assert exit_code_of(replace(record, status=status)) == code
 
 

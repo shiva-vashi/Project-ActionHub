@@ -61,7 +61,7 @@ record their own result. See [Tasks](tasks.md) for statuses, retries, timeouts a
 
 Queue the run from the scheduler and let the worker run it, or run it in place:
 
-    project-action-hub --env prod run word-count --now
+    project-action-hub --env prod run my-task --now
 
 With `--now` the exit code is the run's, so the scheduler sees failures. On Windows,
 `scripts/register-scheduled-task.ps1` sets up the Task Scheduler job ([Scripts](#scripts)).
@@ -147,8 +147,8 @@ you're logged on. Add `-WhatIf` to see the job without registering it, and `-For
 
 ```powershell
 # a task on a schedule: run <task> --now (Schedule: Once, Hourly, Daily, Weekly)
-.\scripts\register-scheduled-task.ps1 -Task word-count -Schedule Daily -At 06:30 -Environment prod
-.\scripts\register-scheduled-task.ps1 -Task word-count -Schedule Weekly -DaysOfWeek Monday,Thursday -At 07:00 -Params pattern=*.txt
+.\scripts\register-scheduled-task.ps1 -Task my-task -Schedule Daily -At 06:30 -Environment prod
+.\scripts\register-scheduled-task.ps1 -Task my-task -Schedule Weekly -DaysOfWeek Monday,Thursday -At 07:00 -Params name=value
 # the worker: starts at logon, restarted within a minute if it stops
 .\scripts\register-scheduled-task.ps1 -Worker -Environment prod
 ```

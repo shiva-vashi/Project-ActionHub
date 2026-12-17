@@ -64,6 +64,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   their files ([Configuration](docs/reference/configuration.md#paths)), and the full run sequence in
   [Task contract](docs/reference/task-contract.md#how-a-run-works).
 
+### Removed
+
+- The template's `word-count` example task, with its `ops/reports/` feature and `utilities/text.py`: ActionHub's
+  only task is now `repo-task`, so the task lists show only the onboarded repositories' tasks
+  ([Tasks](docs/operations/tasks.md)). Tests queue a test-only `greet` task instead.
+
 ### Fixed
 
 - A click anywhere on a repository's or a task's card in the web UI opens it; before, only the card's title was a

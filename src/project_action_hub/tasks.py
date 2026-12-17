@@ -25,7 +25,6 @@ from project_action_hub.bootstrap import (
     build_repo_catalog,
     build_repo_run_store,
     build_repo_run_tools,
-    build_services,
 )
 from project_action_hub.core.clock import Clock
 from project_action_hub.core.config import LoadedConfig, load_config
@@ -48,7 +47,6 @@ from project_action_hub.core.tasking import (
 from project_action_hub.core.tasking.locks import FileLock
 from project_action_hub.ops import repo_tasks
 from project_action_hub.ops.repo_tasks import RepoRunProgress, RepoTaskParams, run_repo_task
-from project_action_hub.ops.reports import WordCountParams, run_word_count
 from project_action_hub.services.repos import Repo, RepoCatalog, RepoTask
 
 # What the interfaces use: the calls below, and the types they read, so they import nothing under tasks.py.
@@ -84,16 +82,6 @@ REPO_TASK = "repo-task"
 
 RUN_CLAIMED_COMMAND = "run-claimed"
 WORKER_LOCK_WAIT_SECONDS = 5.0
-
-
-@REGISTRY.task(
-    "word-count",
-    params=WordCountParams,
-    help="Count the words in the input files matching a pattern and write word_counts.json",
-    supports_dry_run=True,
-)
-def word_count(ctx: TaskContext, params: WordCountParams) -> dict[str, Any]:
-    return run_word_count(ctx, build_services(ctx.config).files, params)
 
 
 # One task runs every onboarded repository's tasks: the registry is fixed when a process starts, while the catalog

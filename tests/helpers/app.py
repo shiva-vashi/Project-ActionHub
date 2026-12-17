@@ -1,24 +1,49 @@
-"""An App (tasks.open_app) on a temporary config folder, with input files for the word-count task."""
+"""An App (tasks.open_app) on a temporary config folder, and the app's tasks plus the sample task tests queue."""
 
 from pathlib import Path
+from typing import Any
 
 import pytest
+from pydantic import BaseModel, ConfigDict, Field
 
 from helpers.config import base_config, write_config_dir
 from project_action_hub import tasks
-from project_action_hub.core.tasking import TaskRegistry
+from project_action_hub.core.tasking import TaskContext, TaskRegistry
+
+SAMPLE_TASK = "greet"
+GREETING_FILE = "greeting.txt"
+
+
+class GreetParams(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(default="world", min_length=1, description="Who to greet")
+
+
+def app_registry() -> TaskRegistry:
+    """The app's own tasks plus greet: a public task with one optional input, a tracked step and a dry run, for the
+    tests that need a task to queue (the app itself has only the internal repo-task)."""
+    registry = TaskRegistry()
+    for spec in tasks.REGISTRY.all():
+        registry.add(spec)
+
+    @registry.task(SAMPLE_TASK, params=GreetParams, help="Greet someone and write greeting.txt", supports_dry_run=True)
+    def greet(ctx: TaskContext, params: GreetParams) -> dict[str, Any]:
+        greeting = f"hello {params.name}"
+        with ctx.step("write") as log:
+            if not ctx.dry_run:
+                (ctx.output_dir / GREETING_FILE).write_text(greeting, encoding="utf-8")
+                log.add(file=GREETING_FILE)
+        return {"greeting": greeting}
+
+    return registry
 
 
 def make_config_dir(tmp_path: Path, *, server: dict[str, object] | None = None, **tasks_settings: object) -> Path:
     base = base_config()
     base["tasks"].update(tasks_settings)
     base["server"].update(server or {})
-    folder = write_config_dir(tmp_path, base=base)
-    inputs = tmp_path / "var" / "input"
-    inputs.mkdir(parents=True, exist_ok=True)
-    (inputs / "a.txt").write_text("one two three", encoding="utf-8")
-    (inputs / "b.txt").write_text("four five", encoding="utf-8")
-    return folder
+    return write_config_dir(tmp_path, base=base)
 
 
 def make_app(

@@ -12,17 +12,17 @@ With `run ... --now` the job's last result is the run's exit code (0 done, 1 fai
 Use -WhatIf to see the job without registering it.
 
 .EXAMPLE
-.\scripts\register-scheduled-task.ps1 -Task word-count -Schedule Daily -At 06:30 -Environment prod -WhatIf
+.\scripts\register-scheduled-task.ps1 -Task my-task -Schedule Daily -At 06:30 -Environment prod -WhatIf
 
 .EXAMPLE
-.\scripts\register-scheduled-task.ps1 -Task word-count -Schedule Weekly -DaysOfWeek Monday,Thursday -At 07:00
+.\scripts\register-scheduled-task.ps1 -Task my-task -Schedule Weekly -DaysOfWeek Monday,Thursday -At 07:00
 
 .EXAMPLE
 .\scripts\register-scheduled-task.ps1 -Worker -Environment prod
 #>
 [CmdletBinding(SupportsShouldProcess, DefaultParameterSetName = 'Task')]
 param(
-    # The app's task to run, e.g. word-count
+    # The app's task to run, e.g. my-task
     [Parameter(Mandatory, ParameterSetName = 'Task')]
     [string] $Task,
 

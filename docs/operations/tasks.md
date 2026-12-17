@@ -165,8 +165,8 @@ def import_orders(ctx: TaskContext, params: ImportParams) -> dict[str, int]:
     return {"rows": len(rows)}
 ```
 
-Declare tasks in `src/project_action_hub/tasks.py`: the function only wires services (from `bootstrap.build_services`) to
-an ops feature, as `word-count` does with `ops/reports/`. Options on `task(...)`: `needs_scope`, `exclusive`, `supports_dry_run`, `priority` (the default when the caller gives
+Declare tasks in `src/project_action_hub/tasks.py`: the function only wires services (from `bootstrap`) to an ops
+feature, as `repo-task` does with `ops/repo_tasks/`. Options on `task(...)`: `needs_scope`, `exclusive`, `supports_dry_run`, `priority` (the default when the caller gives
 none), `max_attempts` and `timeout_seconds` (override the `tasks` settings). Pass the step's `log` to everything the
 step calls, so their events carry the run's IDs.
 [Adding a task](../template/adding-a-task.md) walks through a whole feature.

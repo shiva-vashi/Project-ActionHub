@@ -16,7 +16,7 @@ never one above.
 | 2 | `interfaces/` | `console/`, `api/`, `web/` and what they share (`http.py`, `server_cli.py`): parse, call `tasks`, show. Each may hold its own helpers, such as `web/forms.py` | `tasks` and below |
 | 3 | `tasks.py` | the task registry, the task declarations and the calls interfaces make (`open_app`, `run_here`, …) | `bootstrap` and below |
 | 4 | `bootstrap.py` | builds services from config (the composition root) | `ops` and below |
-| 5 | `ops/<feature>/` | the work: tracked steps, input models, protocols for what it needs, feature migrations (`ops/reports/`, and `ops/repo_tasks/` with its `migrations/`) | `services` and below |
+| 5 | `ops/<feature>/` | the work: tracked steps, input models, protocols for what it needs, feature migrations (`ops/repo_tasks/`, with its `migrations/`) | `services` and below |
 | 6 | `services/` | talks to the outside world: files, HTTP, databases, programs (`commands.py` runs a command line and kills its process tree; `repos.py` reads the onboarded repositories) | `utilities`, `core` |
 | 7 | `utilities/` | small pure helpers with no state or I/O | `core` |
 | 8 | `core/` | config, logging, the database, the task engine, the clock, exceptions | `core` only |

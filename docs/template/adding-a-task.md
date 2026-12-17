@@ -8,7 +8,8 @@ last_updated: 2026-12-17
 [Docs](../INDEX.md) › Template › Adding a task
 
 A task is a feature in `ops/`, the services it uses, and a few lines in `tasks.py` that wire the two together. The
-`word-count` example is built this way; each step below shows its piece.
+template's `word-count` example is built this way; each step below shows its piece. ActionHub has removed that
+example, so its files no longer exist here: the code below is for reference.
 
 | Piece | Folder | `word-count` |
 |---|---|---|

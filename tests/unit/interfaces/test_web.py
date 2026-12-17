@@ -32,7 +32,7 @@ def repo_client(tmp_path: Path) -> tuple[TestClient, tasks.App]:
 def test_runs_page_shows_the_queue_and_the_form(tmp_path: Path) -> None:
     # Arrange
     http, app = client(tmp_path)
-    run = app.queue.submit("word-count", ctx=LogContext.start())
+    run = app.queue.submit("greet", ctx=LogContext.start())
 
     # Act
     response = http.get("/runs")
@@ -40,7 +40,7 @@ def test_runs_page_shows_the_queue_and_the_form(tmp_path: Path) -> None:
     # Assert
     assert response.status_code == 200
     assert run.run_id in response.text
-    assert '<option value="word-count">' in response.text
+    assert '<option value="greet">' in response.text
 
 
 def test_submit_form_queues_and_redirects_to_the_run(tmp_path: Path) -> None:
@@ -50,7 +50,7 @@ def test_submit_form_queues_and_redirects_to_the_run(tmp_path: Path) -> None:
     # Act
     response = http.post(
         "/runs",
-        data={"task": "word-count", "params": '{"pattern": "a.txt"}', "priority": "5", "dry_run": "true"},
+        data={"task": "greet", "params": '{"name": "Ada"}', "priority": "5", "dry_run": "true"},
         headers=SAME_SITE,
     )
 
@@ -58,16 +58,16 @@ def test_submit_form_queues_and_redirects_to_the_run(tmp_path: Path) -> None:
     assert response.status_code == 303
     run_id = response.headers["location"].rsplit("/", 1)[1]
     record = app.queue.get(run_id)
-    assert (record.priority, record.dry_run, record.source, record.params) == (5, True, "web", {"pattern": "a.txt"})
+    assert (record.priority, record.dry_run, record.source, record.params) == (5, True, "web", {"name": "Ada"})
 
 
 @pytest.mark.parametrize(
     ("data", "message"),
     [
-        ({"task": "word-count", "params": "{bad"}, "Inputs aren&#39;t JSON"),
-        ({"task": "word-count", "params": "[1]"}, "must be a JSON object"),
-        ({"task": "word-count", "priority": "high"}, "isn&#39;t a whole number"),
-        ({"task": "word-count", "params": '{"x": 1}'}, "Invalid inputs for word-count"),
+        ({"task": "greet", "params": "{bad"}, "Inputs aren&#39;t JSON"),
+        ({"task": "greet", "params": "[1]"}, "must be a JSON object"),
+        ({"task": "greet", "priority": "high"}, "isn&#39;t a whole number"),
+        ({"task": "greet", "params": '{"x": 1}'}, "Invalid inputs for greet"),
     ],
 )
 def test_submit_form_bad_input_shows_an_error_page(tmp_path: Path, data: dict[str, str], message: str) -> None:
@@ -82,7 +82,7 @@ def test_submit_form_bad_input_shows_an_error_page(tmp_path: Path, data: dict[st
 @pytest.mark.parametrize("headers", [{}, {"Origin": "https://evil.example"}, {"Referer": "https://evil.example/x"}])
 def test_post_from_another_site_is_refused(tmp_path: Path, headers: dict[str, str]) -> None:
     # Act
-    response = client(tmp_path)[0].post("/runs", data={"task": "word-count"}, headers=headers)
+    response = client(tmp_path)[0].post("/runs", data={"task": "greet"}, headers=headers)
 
     # Assert
     assert response.status_code == 403
@@ -91,9 +91,9 @@ def test_post_from_another_site_is_refused(tmp_path: Path, headers: dict[str, st
 def test_run_page_cancel_and_priority(tmp_path: Path) -> None:
     # Arrange
     http, app = client(tmp_path)
-    done = app.queue.submit("word-count", ctx=LogContext.start())
+    done = app.queue.submit("greet", ctx=LogContext.start())
     tasks.run_here(app, done.run_id)
-    waiting = app.queue.submit("word-count", ctx=LogContext.start())
+    waiting = app.queue.submit("greet", ctx=LogContext.start())
 
     # Act
     page = http.get(f"/runs/{done.run_id}")
@@ -107,7 +107,7 @@ def test_run_page_cancel_and_priority(tmp_path: Path) -> None:
     # Assert
     assert page.status_code == 200
     assert "write" in page.text
-    assert "&#34;words&#34;: 5" in page.text
+    assert "&#34;greeting&#34;: &#34;hello world&#34;" in page.text
     assert (priority.status_code, cancel.status_code) == (303, 303)
     assert app.queue.get(waiting.run_id).priority == 8
     assert app.queue.get(waiting.run_id).status == "cancelled"
@@ -439,14 +439,14 @@ def test_runs_list_names_the_repository_task(tmp_path: Path) -> None:
     # Arrange
     http, app = repo_client(tmp_path)
     repo_run = tasks.queue_repo_task(app, "Tool-Repo", "make", {"count": 1}, ctx=LogContext.start(), dry_run=True)
-    other = app.queue.submit("word-count", ctx=LogContext.start())
+    other = app.queue.submit("greet", ctx=LogContext.start())
 
     # Act
     text = http.get("/runs").text
 
     # Assert
     assert 'Tool-Repo · make <span class="badge">dry run</span>' in text
-    assert (run_title(repo_run), run_title(other)) == ("Tool-Repo · make", "word-count")
+    assert (run_title(repo_run), run_title(other)) == ("Tool-Repo · make", "greet")
 
 
 @pytest.mark.parametrize(("path", "kind"), [("/static/app.css", "text/css"), ("/static/app.js", "javascript")])

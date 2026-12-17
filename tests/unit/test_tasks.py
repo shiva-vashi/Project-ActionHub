@@ -26,12 +26,6 @@ def test_registry_declares_repo_task_internal_without_its_own_timeout() -> None:
     assert (spec.exclusive, spec.timeout_seconds, spec.internal) == (False, 0, True)
 
 
-def test_registry_declares_word_count() -> None:
-    spec = tasks.REGISTRY.get("word-count")
-    assert spec.supports_dry_run
-    assert not spec.needs_scope
-
-
 def test_read_config_creates_no_folders(tmp_path: Path) -> None:
     # Arrange
     folder = make_config_dir(tmp_path)
@@ -62,7 +56,7 @@ def test_open_app_creates_database_and_starts_logging(tmp_path: Path) -> None:
 def test_run_here_runs_the_run_in_this_process(tmp_path: Path) -> None:
     # Arrange
     app = make_app(tmp_path)
-    run = app.queue.submit("word-count", ctx=CTX)
+    run = app.queue.submit("greet", ctx=CTX)
 
     # Act
     code = tasks.run_here(app, run.run_id)
@@ -77,7 +71,7 @@ def test_run_here_runs_the_run_in_this_process(tmp_path: Path) -> None:
 def test_run_here_slots_busy_leaves_the_run_queued(tmp_path: Path) -> None:
     # Arrange
     app = make_app(tmp_path)
-    run = app.queue.submit("word-count", ctx=CTX)
+    run = app.queue.submit("greet", ctx=CTX)
     taken = app.engine.locks.slots.acquire(exclusive=False)
     assert taken is not None
 
@@ -92,7 +86,7 @@ def test_run_here_slots_busy_leaves_the_run_queued(tmp_path: Path) -> None:
 def test_run_here_run_not_queued_is_busy(tmp_path: Path) -> None:
     # Arrange
     app = make_app(tmp_path)
-    run = app.queue.submit("word-count", ctx=CTX)
+    run = app.queue.submit("greet", ctx=CTX)
     app.queue.cancel(run.run_id, ctx=CTX)
 
     # Act / Assert
@@ -102,9 +96,9 @@ def test_run_here_run_not_queued_is_busy(tmp_path: Path) -> None:
 def test_wait_for_returns_when_finished_or_timed_out(tmp_path: Path) -> None:
     # Arrange
     app = make_app(tmp_path)
-    finished = app.queue.submit("word-count", ctx=CTX)
+    finished = app.queue.submit("greet", ctx=CTX)
     app.queue.cancel(finished.run_id, ctx=CTX)
-    waiting = app.queue.submit("word-count", ctx=CTX)
+    waiting = app.queue.submit("greet", ctx=CTX)
 
     # Act
     done = tasks.wait_for(app, finished.run_id)
@@ -131,7 +125,7 @@ def test_child_command_and_environment_pin_the_loaded_config(tmp_path: Path) -> 
 def test_run_claimed_executes_with_the_run_s_own_log_files(tmp_path: Path) -> None:
     # Arrange
     app = make_app(tmp_path)
-    run = app.queue.submit("word-count", ctx=CTX)
+    run = app.queue.submit("greet", ctx=CTX)
     app.engine.store.claim(run.run_id, worker_id="w", host="h")
     environ = {"APP_CONFIG_DIR": str(app.config.config_dir)}
 
@@ -148,7 +142,7 @@ def test_run_claimed_executes_with_the_run_s_own_log_files(tmp_path: Path) -> No
 def test_backup_database_to_a_file_or_a_folder(tmp_path: Path) -> None:
     # Arrange
     app = make_app(tmp_path)
-    app.queue.submit("word-count", ctx=CTX)
+    app.queue.submit("greet", ctx=CTX)
     folder = tmp_path / "backups"
     folder.mkdir()
 
@@ -166,9 +160,11 @@ def test_backup_database_to_a_file_or_a_folder(tmp_path: Path) -> None:
 
 @pytest.mark.integration
 def test_run_worker_starts_each_run_in_its_own_process(tmp_path: Path) -> None:
-    # Arrange: the worker starts `python -m project_action_hub run-claimed <run_id>`, which loads the same config
+    # Arrange: the worker starts `python -m project_action_hub run-claimed <run_id>`, which loads the same config and
+    # the app's own tasks (not the tests' sample task), so the run is a repository task
+    onboard_tool_repo(tmp_path)
     app = make_app(tmp_path, poll_seconds=0.05)
-    run = app.queue.submit("word-count", ctx=CTX)
+    run = tasks.queue_repo_task(app, "Tool-Repo", "hello", ctx=CTX)
     stop = threading.Event()
     worker = threading.Thread(target=tasks.run_worker, args=(app, stop), kwargs={"ctx": CTX})
 
