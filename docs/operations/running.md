@@ -7,18 +7,18 @@ last_updated: 2026-12-12
 
 [Docs](../INDEX.md) › Operations › Running the app
 
-One command, `app-template` (or `python -m app_template`), reaches every interface. Its first word picks one:
+One command, `project-action-hub` (or `python -m project_action_hub`), reaches every interface. Its first word picks one:
 
 | Command | Starts |
 |---|---|
-| `app-template <command> ...` | the console (below) |
-| `app-template worker` | the worker: starts queued runs until Ctrl+C |
-| `app-template api [--host H] [--port P]` | the HTTP API on `server.host:server.api_port` |
-| `app-template web [--host H] [--port P]` | the web UI on `server.host:server.web_port` |
+| `project-action-hub <command> ...` | the console (below) |
+| `project-action-hub worker` | the worker: starts queued runs until Ctrl+C |
+| `project-action-hub api [--host H] [--port P]` | the HTTP API on `server.host:server.api_port` |
+| `project-action-hub web [--host H] [--port P]` | the web UI on `server.host:server.web_port` |
 
 Every form takes `--env dev|stage|prod` and `--config-dir <folder>`; without them `APP_ENV` and `APP_CONFIG_DIR`
 decide, else `dev` and `./configs` (see [Configuration](../reference/configuration.md)). Where Windows Application
-Control blocks the `.venv\Scripts\app-template.exe` launcher, use `uv run python -m app_template ...`.
+Control blocks the `.venv\Scripts\project-action-hub.exe` launcher, use `uv run python -m project_action_hub ...`.
 
 ## Console
 
@@ -50,7 +50,7 @@ Control blocks the `.venv\Scripts\app-template.exe` launcher, use `uv run python
 
 ## Worker
 
-`app-template worker` starts each ready run in its own process (`python -m app_template run-claimed <run_id>`, with
+`project-action-hub worker` starts each ready run in its own process (`python -m project_action_hub run-claimed <run_id>`, with
 the worker's config folder and environment), within the lock slots. Run as many workers as you like against the same
 `metadata_dir`: the slots are shared. Ctrl+C (or SIGTERM) stops starting runs; runs already going keep running and
 record their own result. See [Tasks](tasks.md) for statuses, retries, timeouts and cancelling.
@@ -59,7 +59,7 @@ record their own result. See [Tasks](tasks.md) for statuses, retries, timeouts a
 
 Queue the run from the scheduler and let the worker run it, or run it in place:
 
-    app-template --env prod run word-count --now
+    project-action-hub --env prod run word-count --now
 
 With `--now` the exit code is the run's, so the scheduler sees failures. On Windows,
 `scripts/register-scheduled-task.ps1` sets up the Task Scheduler job ([Scripts](#scripts)).
@@ -95,7 +95,7 @@ reach it from elsewhere, put it behind a reverse proxy that authenticates.
 
 ## Scripts
 
-`scripts/` starts the app from the repository root with `uv run --no-sync python -m app_template`, whichever folder
+`scripts/` starts the app from the repository root with `uv run --no-sync python -m project_action_hub`, whichever folder
 you call them from. Each takes `-Environment dev|stage|prod` (default `dev`) and `-ConfigDir`, and sets `APP_ENV`
 (and `APP_CONFIG_DIR`) for the app only.
 
@@ -106,7 +106,7 @@ you call them from. Each takes `-Environment dev|stage|prod` (default `dev`) and
 | `.\scripts\start-web.ps1 [-ListenHost H] [-Port P]` | the web UI |
 | `sh scripts/start.sh worker\|api\|web [options]` | the same on Linux or macOS (`APP_ENV` picks the environment) |
 
-`register-scheduled-task.ps1` registers a Task Scheduler job in the `\app-template\` folder that runs as you while
+`register-scheduled-task.ps1` registers a Task Scheduler job in the `\project-action-hub\` folder that runs as you while
 you're logged on. Add `-WhatIf` to see the job without registering it, and `-Force` to replace one.
 
 ```powershell

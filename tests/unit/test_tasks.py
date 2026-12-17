@@ -8,12 +8,12 @@ from pathlib import Path
 
 import pytest
 
-from app_template import tasks
-from app_template.core.logging import LogContext, shutdown_logging
-from app_template.core.tasking import EXIT_BUSY, EXIT_OK, RunStatus
-from app_template.core.tasking.locks import release_all
 from helpers.app import make_app, make_config_dir
 from helpers.engine import build_registry
+from project_action_hub import tasks
+from project_action_hub.core.logging import LogContext, shutdown_logging
+from project_action_hub.core.tasking import EXIT_BUSY, EXIT_OK, RunStatus
+from project_action_hub.core.tasking.locks import release_all
 
 CTX = LogContext.start("trk-tasks")
 
@@ -116,7 +116,7 @@ def test_child_command_and_environment_pin_the_loaded_config(tmp_path: Path) -> 
     env = tasks.child_environment(app.config, {"PATH": "x", "APP_ENV": "prod"})
 
     # Assert
-    assert command[1:] == ["-m", "app_template", "run-claimed"]
+    assert command[1:] == ["-m", "project_action_hub", "run-claimed"]
     assert env == {"PATH": "x", "APP_ENV": "dev", "APP_CONFIG_DIR": str(app.config.config_dir)}
 
 
@@ -158,7 +158,7 @@ def test_backup_database_to_a_file_or_a_folder(tmp_path: Path) -> None:
 
 @pytest.mark.integration
 def test_run_worker_starts_each_run_in_its_own_process(tmp_path: Path) -> None:
-    # Arrange: the worker starts `python -m app_template run-claimed <run_id>`, which loads the same config
+    # Arrange: the worker starts `python -m project_action_hub run-claimed <run_id>`, which loads the same config
     app = make_app(tmp_path, poll_seconds=0.05)
     run = app.queue.submit("word-count", ctx=CTX)
     stop = threading.Event()

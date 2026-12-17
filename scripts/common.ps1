@@ -1,7 +1,7 @@
 # Shared by the start-*.ps1 scripts (dot-source it): runs the app from the repository root with uv.
 
 $RepoRoot = Split-Path -Parent $PSScriptRoot
-$AppModule = 'app_template'
+$AppModule = 'project_action_hub'
 
 function Get-UvPath {
     $uv = Get-Command uv -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1

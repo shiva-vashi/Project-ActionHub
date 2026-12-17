@@ -4,7 +4,7 @@ Registers a Windows Task Scheduler job for the app: run one task on a schedule (
 worker running from logon.
 
 .DESCRIPTION
-The job runs `uv run --no-sync python -m app_template --env <Environment> ...` in this repository, as the current
+The job runs `uv run --no-sync python -m project_action_hub --env <Environment> ...` in this repository, as the current
 user, only while that user is logged on. To run it whether or not anyone is logged on, open the job in Task
 Scheduler afterwards and choose "Run whether user is logged on or not" (Windows asks for the password there).
 With `run ... --now` the job's last result is the run's exit code (0 done, 1 failed, 3 busy, 4 cancelled).
@@ -58,7 +58,7 @@ param(
     [string] $Name,
 
     # Task Scheduler folder for the app's jobs
-    [string] $TaskPath = '\app-template\',
+    [string] $TaskPath = '\project-action-hub\',
 
     # Replace a job of the same name
     [switch] $Force

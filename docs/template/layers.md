@@ -7,7 +7,7 @@ last_updated: 2026-12-12
 
 [Docs](../INDEX.md) › Template › Layers
 
-The package `src/app_template/` is split into layers. A module may import its own layer or any layer **below** it,
+The package `src/project_action_hub/` is split into layers. A module may import its own layer or any layer **below** it,
 never one above.
 
 | # | Layer | Holds | May import |
@@ -22,7 +22,7 @@ never one above.
 | 8 | `core/` | config, logging, the database, the task engine, the clock, exceptions | `core` only |
 
 `resources/` holds data files the package reads (`importlib.resources`); it has no code. The package root
-(`app_template/__init__.py`) may be imported by anything and imports nothing from the project.
+(`project_action_hub/__init__.py`) may be imported by anything and imports nothing from the project.
 
 ## Independence
 
@@ -32,7 +32,7 @@ replaced alone. Code two of them share lives directly under `interfaces/`.
 ## How it's enforced
 
 `tests/unit/test_layers.py` runs with the other tests (and so in CI). It parses every module under
-`src/app_template/` with the standard library's `ast` and fails, naming the file and line, when:
+`src/project_action_hub/` with the standard library's `ast` and fails, naming the file and line, when:
 
 - an import points up a layer, or between two independent interfaces;
 - a top-level module or package belongs to no layer (add it to `LAYERS`);

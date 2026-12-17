@@ -7,12 +7,12 @@ from typing import Any
 
 from pydantic import BaseModel
 
-from app_template.core.config import load_config
-from app_template.core.exceptions import TaskCancelledError
-from app_template.core.logging import LogContext
-from app_template.core.tasking import Engine, RunRecord, TaskContext, TaskQueue, TaskRegistry, open_engine
 from helpers.clock import FakeClock
 from helpers.config import base_config, write_config_dir
+from project_action_hub.core.config import load_config
+from project_action_hub.core.exceptions import TaskCancelledError
+from project_action_hub.core.logging import LogContext
+from project_action_hub.core.tasking import Engine, RunRecord, TaskContext, TaskQueue, TaskRegistry, open_engine
 
 
 class EchoParams(BaseModel):

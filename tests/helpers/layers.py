@@ -10,7 +10,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
-PACKAGE = "app_template"
+PACKAGE = "project_action_hub"
 
 # Highest first.
 LAYERS: tuple[str, ...] = (
@@ -32,7 +32,7 @@ INDEPENDENT: tuple[str, ...] = (
     "interfaces.web",
 )
 
-# The package root (app_template/__init__.py) belongs to no layer: anything may import it, and it may import
+# The package root (project_action_hub/__init__.py) belongs to no layer: anything may import it, and it may import
 # nothing from the project.
 ROOT = ""
 
@@ -104,7 +104,7 @@ def project_imports(tree: ast.AST, known: set[str], package: str) -> Iterator[tu
                 yield "." * node.level + (node.module or ""), node.lineno
             elif node.module and is_project(node.module, package):
                 for alias in node.names:
-                    # `from app_template import ops` imports the submodule app_template.ops.
+                    # `from project_action_hub import ops` imports the submodule project_action_hub.ops.
                     candidate = f"{node.module}.{alias.name}"
                     yield (candidate if candidate in known else node.module), node.lineno
 

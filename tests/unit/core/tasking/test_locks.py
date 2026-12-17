@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from app_template.core.tasking.locks import FileLock, LockFolder, SlotLocks, is_locked, release_all
+from project_action_hub.core.tasking.locks import FileLock, LockFolder, SlotLocks, is_locked, release_all
 
 
 def test_try_acquire_second_holder_is_refused_until_release(tmp_path: Path) -> None:

@@ -7,7 +7,7 @@ last_updated: 2026-12-12
 
 [Docs](../INDEX.md) › Reference › Configuration
 
-The app reads JSON files from `configs/` and validates them into typed settings (`src/app_template/core/config/`).
+The app reads JSON files from `configs/` and validates them into typed settings (`src/project_action_hub/core/config/`).
 A bad value, a missing key or a misspelt key stops the app at startup with the file and key that caused it.
 
 ## Layers
@@ -93,7 +93,7 @@ At startup every folder is created when missing and checked for writing; a failu
 | `level` | `INFO` (`DEBUG` in dev) | lowest level written: `DEBUG`, `INFO`, `WARNING`, `ERROR` |
 | `console_format` | `text` (`json` in stage and prod) | the console's format: `text` or `json` (ECS) |
 | `retention_days` | `14` (`30` in prod) | daily log files kept |
-| `service_name` | `app_template` | ECS `service.name`: tells apps apart in a shared log index |
+| `service_name` | `project_action_hub` | ECS `service.name`: tells apps apart in a shared log index |
 | `quiet_loggers` | `["httpx", "httpcore", "uvicorn.access"]` | library loggers kept at `WARNING` and above |
 
 ### `tasks`
@@ -126,6 +126,6 @@ Where the API and the web UI listen: see [Running the app](../operations/running
 
 ## Adding a setting
 
-1. Add the field to its section in `src/app_template/core/config/models.py` (no default).
+1. Add the field to its section in `src/project_action_hub/core/config/models.py` (no default).
 2. Add the key and its value to `configs/config.json`, and to an environment file if it differs there.
 3. Add it to the table above and bump this page's `last_updated`.

@@ -17,17 +17,18 @@ def write(root: Path, files: dict[str, str]) -> Path:
 
 
 def package(root: Path, **sources: str) -> Path:
-    """A minimal app_template package under root, with one module per layer plus `sources` (dotted name → code)."""
+    """A minimal project_action_hub package under root,
+    with one module per layer plus `sources` (dotted name → code)."""
     files = {
-        "app_template/__init__.py": "",
-        "app_template/core/__init__.py": "",
-        "app_template/ops/__init__.py": "",
-        "app_template/interfaces/__init__.py": "",
-        "app_template/interfaces/api/__init__.py": "",
-        "app_template/interfaces/console/__init__.py": "",
+        "project_action_hub/__init__.py": "",
+        "project_action_hub/core/__init__.py": "",
+        "project_action_hub/ops/__init__.py": "",
+        "project_action_hub/interfaces/__init__.py": "",
+        "project_action_hub/interfaces/api/__init__.py": "",
+        "project_action_hub/interfaces/console/__init__.py": "",
     }
     for dotted, code in sources.items():
-        files["app_template/" + dotted.replace(".", "/") + ".py"] = code
+        files["project_action_hub/" + dotted.replace(".", "/") + ".py"] = code
     return write(root, files)
 
 
@@ -41,21 +42,21 @@ def test_check_template_package_follows_every_rule() -> None:
 
 def test_check_lower_layer_imports_higher_reports_upward_import(tmp_path: Path) -> None:
     # Arrange
-    src = package(tmp_path, **{"core.config": "import app_template.ops\n"})
+    src = package(tmp_path, **{"core.config": "import project_action_hub.ops\n"})
 
     # Act
     violations = check(src)
 
     # Assert
     assert [(v.importer, v.imported, v.line) for v in violations] == [
-        ("app_template.core.config", "app_template.ops", 1)
+        ("project_action_hub.core.config", "project_action_hub.ops", 1)
     ]
     assert "core may not import ops" in violations[0].reason
 
 
 def test_check_higher_layer_imports_lower_allows_it(tmp_path: Path) -> None:
     # Arrange
-    src = package(tmp_path, **{"ops.feature": "from app_template.core import config\n"})
+    src = package(tmp_path, **{"ops.feature": "from project_action_hub.core import config\n"})
 
     # Act
     violations = check(src)
@@ -66,7 +67,7 @@ def test_check_higher_layer_imports_lower_allows_it(tmp_path: Path) -> None:
 
 def test_check_same_layer_import_allows_it(tmp_path: Path) -> None:
     # Arrange
-    src = package(tmp_path, **{"ops.a": "", "ops.b": "from app_template.ops import a\n"})
+    src = package(tmp_path, **{"ops.a": "", "ops.b": "from project_action_hub.ops import a\n"})
 
     # Act
     violations = check(src)
@@ -77,18 +78,18 @@ def test_check_same_layer_import_allows_it(tmp_path: Path) -> None:
 
 def test_check_from_package_import_submodule_resolves_to_its_layer(tmp_path: Path) -> None:
     # Arrange
-    src = package(tmp_path, **{"core.x": "from app_template import ops\n"})
+    src = package(tmp_path, **{"core.x": "from project_action_hub import ops\n"})
 
     # Act
     violations = check(src)
 
     # Assert
-    assert [v.imported for v in violations] == ["app_template.ops"]
+    assert [v.imported for v in violations] == ["project_action_hub.ops"]
 
 
 def test_check_import_package_root_allows_it(tmp_path: Path) -> None:
     # Arrange
-    src = package(tmp_path, **{"core.x": "from app_template import __version__\n"})
+    src = package(tmp_path, **{"core.x": "from project_action_hub import __version__\n"})
 
     # Act
     violations = check(src)
@@ -99,7 +100,7 @@ def test_check_import_package_root_allows_it(tmp_path: Path) -> None:
 
 def test_check_sibling_interfaces_import_each_other_reports_independence(tmp_path: Path) -> None:
     # Arrange
-    src = package(tmp_path, **{"interfaces.console.app": "import app_template.interfaces.api\n"})
+    src = package(tmp_path, **{"interfaces.console.app": "import project_action_hub.interfaces.api\n"})
 
     # Act
     violations = check(src)
@@ -118,13 +119,13 @@ def test_check_module_outside_every_layer_reports_missing_layer(tmp_path: Path) 
 
     # Assert
     assert [(v.importer, v.reason) for v in violations] == [
-        ("app_template.helpers", "is in no layer: add it to LAYERS")
+        ("project_action_hub.helpers", "is in no layer: add it to LAYERS")
     ]
 
 
 def test_check_import_of_module_outside_every_layer_reports_it(tmp_path: Path) -> None:
     # Arrange
-    src = package(tmp_path, **{"core.x": "import app_template.resources.data\n"})
+    src = package(tmp_path, **{"core.x": "import project_action_hub.resources.data\n"})
 
     # Act
     violations = check(src)
@@ -147,7 +148,11 @@ def test_check_relative_import_reports_it(tmp_path: Path) -> None:
 def test_check_package_root_imports_project_module_reports_it(tmp_path: Path) -> None:
     # Arrange
     src = write(
-        tmp_path, {"app_template/__init__.py": "import app_template.core\n", "app_template/core/__init__.py": ""}
+        tmp_path,
+        {
+            "project_action_hub/__init__.py": "import project_action_hub.core\n",
+            "project_action_hub/core/__init__.py": "",
+        },
     )
 
     # Act

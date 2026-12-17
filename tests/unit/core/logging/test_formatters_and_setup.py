@@ -8,16 +8,16 @@ from pathlib import Path
 
 import pytest
 
-from app_template.core.config import LoggingSettings
-from app_template.core.logging import (
+from project_action_hub.core.config import LoggingSettings
+from project_action_hub.core.logging import (
     LogContext,
     configure_logging,
     configure_run_logging,
     run_log_paths,
     shutdown_logging,
 )
-from app_template.core.logging.formatters import EcsJsonFormatter, TextFormatter, event_from_record
-from app_template.core.logging.setup import EVENTS_LOG, TEXT_LOG
+from project_action_hub.core.logging.formatters import EcsJsonFormatter, TextFormatter, event_from_record
+from project_action_hub.core.logging.setup import EVENTS_LOG, TEXT_LOG
 
 LOGGER = logging.getLogger("tests.logging")
 
@@ -127,7 +127,7 @@ def test_configure_logging_writes_console_text_log_and_events_log(tmp_path: Path
     shutdown_logging()
 
     # Assert
-    assert "[trk-1] app_template: hello rows=2" in console.getvalue()
+    assert "[trk-1] project_action_hub: hello rows=2" in console.getvalue()
     assert "hidden" not in console.getvalue()
     assert "hello rows=2" in (tmp_path / "logs" / TEXT_LOG).read_text(encoding="utf-8")
     [doc] = [json.loads(line) for line in (tmp_path / "logs" / EVENTS_LOG).read_text(encoding="utf-8").splitlines()]
@@ -162,7 +162,7 @@ def test_configure_logging_twice_replaces_its_handlers_and_keeps_others(tmp_path
     # Assert
     handlers = logging.getLogger().handlers
     assert other in handlers
-    assert sum(getattr(h, "_app_template_handler", False) for h in handlers) == 3
+    assert sum(getattr(h, "_project_action_hub_handler", False) for h in handlers) == 3
     logging.getLogger().removeHandler(other)
 
 

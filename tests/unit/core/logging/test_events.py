@@ -1,7 +1,7 @@
 """Tests for LogEvent: the readable summary and the ECS document."""
 
-from app_template.core.logging import Category, ErrorInfo, LogEvent, Outcome
-from app_template.core.logging.events import METADATA_SLOTS, compact, slot_value, truncate
+from project_action_hub.core.logging import Category, ErrorInfo, LogEvent, Outcome
+from project_action_hub.core.logging.events import METADATA_SLOTS, compact, slot_value, truncate
 
 
 def ecs(event: LogEvent) -> dict[str, object]:
@@ -37,7 +37,7 @@ def test_to_ecs_maps_ids_timing_and_error_to_ecs_fields() -> None:
         step="download",
         duration_ms=1.5,
         level="INFO",
-        logger="app_template.ops",
+        logger="project_action_hub.ops",
         timestamp="2026-12-12T10:00:00.000+00:00",
         error=ErrorInfo(type="TimeoutError", message="slow", code="timeout", retryable=True),
     )
@@ -48,7 +48,7 @@ def test_to_ecs_maps_ids_timing_and_error_to_ecs_fields() -> None:
     # Assert
     assert doc["trace"] == {"id": "trk-1"}
     assert doc["service"] == {"name": "svc", "version": "1.2.3", "environment": "dev"}
-    assert doc["log"] == {"level": "info", "logger": "app_template.ops"}
+    assert doc["log"] == {"level": "info", "logger": "project_action_hub.ops"}
     assert doc["event"] == {
         "kind": "event",
         "dataset": "step",

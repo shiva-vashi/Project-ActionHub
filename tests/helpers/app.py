@@ -4,9 +4,9 @@ from pathlib import Path
 
 import pytest
 
-from app_template import tasks
-from app_template.core.tasking import TaskRegistry
 from helpers.config import base_config, write_config_dir
+from project_action_hub import tasks
+from project_action_hub.core.tasking import TaskRegistry
 
 
 def make_config_dir(tmp_path: Path, *, server: dict[str, object] | None = None, **tasks_settings: object) -> Path:

@@ -5,12 +5,12 @@ from pathlib import Path
 
 import pytest
 
-from app_template import tasks
-from app_template.core.logging import LogContext
-from app_template.core.tasking import RunStatus, StepStatus, execute_run
-from app_template.services.files import LocalFiles
-from app_template.utilities.text import count_words
 from helpers.app import make_app
+from project_action_hub import tasks
+from project_action_hub.core.logging import LogContext
+from project_action_hub.core.tasking import RunStatus, StepStatus, execute_run
+from project_action_hub.services.files import LocalFiles
+from project_action_hub.utilities.text import count_words
 
 
 @pytest.mark.parametrize(("text", "words"), [("", 0), ("one", 1), (" one\ttwo\nthree  ", 3)])

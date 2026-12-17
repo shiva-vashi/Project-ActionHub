@@ -119,14 +119,14 @@ default branch.
 rule, so it runs with the rest of the tests. The rules are in `tests/helpers/layers.py`:
 
 - Imports only point down this list: `main → interfaces → tasks → bootstrap → ops → services → utilities → core`.
-  The package root (`app_template/__init__.py`) may be imported by anything and imports nothing from the project.
+  The package root (`project_action_hub/__init__.py`) may be imported by anything and imports nothing from the project.
 - `interfaces.console`, `interfaces.api` and `interfaces.web` never import each other.
 - Every top-level module belongs to a layer: a new one fails the test until it's added to `LAYERS`.
 - No relative imports.
 
 ## Test conventions
 
-- `tests/unit/` mirrors `src/app_template/` (and `tests/unit/scripts/` tests `scripts/`); `tests/integration/` holds
+- `tests/unit/` mirrors `src/project_action_hub/` (and `tests/unit/scripts/` tests `scripts/`); `tests/integration/` holds
   tests marked `@pytest.mark.integration`.
 - `tests/integration/test_init_project.py` copies the template, runs `scripts/init_project.py` in the copy and runs
   every check there (about 20 s; needs git, uv and uv's cache or the network). It skips itself in a project.

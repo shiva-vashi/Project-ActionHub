@@ -1,16 +1,16 @@
-"""Tests for the console interface, through console.main() as the app-template script calls it."""
+"""Tests for the console interface, through console.main() as the project-action-hub script calls it."""
 
 import json
 from pathlib import Path
 
 import pytest
 
-from app_template import tasks
-from app_template.core.tasking import EXIT_BUSY, EXIT_CANCELLED, EXIT_FAILED, EXIT_OK, RunRecord, RunStatus
-from app_template.interfaces import console
-from app_template.interfaces.console.cli import exit_code_of, parse_params
 from helpers.app import clear_app_environment, make_config_dir
 from helpers.engine import build_registry
+from project_action_hub import tasks
+from project_action_hub.core.tasking import EXIT_BUSY, EXIT_CANCELLED, EXIT_FAILED, EXIT_OK, RunRecord, RunStatus
+from project_action_hub.interfaces import console
+from project_action_hub.interfaces.console.cli import exit_code_of, parse_params
 
 
 @pytest.fixture

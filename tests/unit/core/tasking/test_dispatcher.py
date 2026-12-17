@@ -10,12 +10,12 @@ from pathlib import Path
 
 import pytest
 
-from app_template.core.logging import LogContext
-from app_template.core.tasking import Dispatcher, Engine, RunRecord, RunStatus, SubprocessLauncher, execute_run
-from app_template.core.tasking.dispatcher import remove_older
-from app_template.core.tasking.locks import FileLock
 from helpers.clock import FakeClock
 from helpers.engine import claim, make_engine, submit
+from project_action_hub.core.logging import LogContext
+from project_action_hub.core.tasking import Dispatcher, Engine, RunRecord, RunStatus, SubprocessLauncher, execute_run
+from project_action_hub.core.tasking.dispatcher import remove_older
+from project_action_hub.core.tasking.locks import FileLock
 
 
 @dataclass

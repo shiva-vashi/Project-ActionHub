@@ -3,9 +3,9 @@
 import pytest
 from pydantic import BaseModel, ValidationError
 
-from app_template.core.exceptions import ConfigError
-from app_template.core.logging import ErrorClassifier, ErrorCode, classify_error
-from app_template.core.logging.errors import Classification, http_status
+from project_action_hub.core.exceptions import ConfigError
+from project_action_hub.core.logging import ErrorClassifier, ErrorCode, classify_error
+from project_action_hub.core.logging.errors import Classification, http_status
 
 
 class HttpError(Exception):

@@ -5,11 +5,11 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from app_template import tasks
-from app_template.core.exceptions import ConfigError
-from app_template.interfaces import api
-from app_template.interfaces.http import TRACKING_HEADER
 from helpers.app import make_app
+from project_action_hub import tasks
+from project_action_hub.core.exceptions import ConfigError
+from project_action_hub.interfaces import api
+from project_action_hub.interfaces.http import TRACKING_HEADER
 
 TOKEN = "test-token-123"  # noqa: S105 - a test value
 

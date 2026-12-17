@@ -4,10 +4,10 @@ from pathlib import Path
 
 import pytest
 
-from app_template.core.exceptions import UnknownTaskError
-from app_template.core.logging import LogContext
-from app_template.core.tasking import InvalidRequestError, NoParams, RunStatus, TaskQueue, TaskRegistry
 from helpers.engine import claim, make_engine
+from project_action_hub.core.exceptions import UnknownTaskError
+from project_action_hub.core.logging import LogContext
+from project_action_hub.core.tasking import InvalidRequestError, NoParams, RunStatus, TaskQueue, TaskRegistry
 
 CTX = LogContext.start("trk-q")
 

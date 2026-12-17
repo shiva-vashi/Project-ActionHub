@@ -5,10 +5,10 @@ from pathlib import Path
 
 import pytest
 
-from app_template.core.config import Environment, load_config
-from app_template.core.config.loader import is_secret
-from app_template.core.exceptions import ConfigError
 from helpers.config import base_config, write_config_dir
+from project_action_hub.core.config import Environment, load_config
+from project_action_hub.core.config.loader import is_secret
+from project_action_hub.core.exceptions import ConfigError
 
 NO_ENV: dict[str, str] = {}
 TOKEN = "test-token"  # noqa: S105 - a test value

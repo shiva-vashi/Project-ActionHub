@@ -67,7 +67,7 @@ Other ECS fields: `event.dataset` (the category: `run`, `batch`, `item`, `step`,
 | `interrupted` | no | Ctrl+C |
 | `unknown` | no | anything else |
 
-A project adds its own codes with `CLASSIFIER.register(...)` (`app_template.core.logging`); registered rules are
+A project adds its own codes with `CLASSIFIER.register(...)` (`project_action_hub.core.logging`); registered rules are
 asked before the built-in ones.
 
 ## Finding a request's logs

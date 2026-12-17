@@ -6,9 +6,9 @@ from pathlib import Path
 import pytest
 from fastapi import FastAPI, Request
 
-from app_template import main, tasks
-from app_template.interfaces import console, http, server_cli
 from helpers.app import clear_app_environment, make_config_dir
+from project_action_hub import main, tasks
+from project_action_hub.interfaces import console, http, server_cli
 
 
 def test_main_sends_api_and_web_to_their_servers_and_the_rest_to_the_console(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -61,7 +61,7 @@ def test_server_main_opens_the_app_with_overrides_and_serves(tmp_path: Path, mon
     # Assert
     assert (code, default_port) == (0, 0)
     assert served == [("localhost", 9), ("127.0.0.1", 1234)]
-    from app_template.core.logging import shutdown_logging  # noqa: PLC0415
+    from project_action_hub.core.logging import shutdown_logging  # noqa: PLC0415
 
     shutdown_logging()
 
@@ -107,11 +107,11 @@ def test_python_dash_m_runs_main(monkeypatch: pytest.MonkeyPatch, capsys: pytest
     import runpy  # noqa: PLC0415
     import sys  # noqa: PLC0415
 
-    monkeypatch.setattr(sys, "argv", ["app_template", "--help"])
+    monkeypatch.setattr(sys, "argv", ["project_action_hub", "--help"])
 
     # Act
     with pytest.raises(SystemExit) as exited:
-        runpy.run_module("app_template", run_name="__main__")
+        runpy.run_module("project_action_hub", run_name="__main__")
 
     # Assert
     assert exited.value.code == 0
@@ -121,4 +121,4 @@ def test_python_dash_m_runs_main(monkeypatch: pytest.MonkeyPatch, capsys: pytest
 @pytest.mark.parametrize("server", ["api", "web"])
 def test_server_help_exits_cleanly(server: str, capsys: pytest.CaptureFixture[str]) -> None:
     assert main.main([server, "--help"]) == 0
-    assert f"app-template {server}" in capsys.readouterr().out
+    assert f"project-action-hub {server}" in capsys.readouterr().out

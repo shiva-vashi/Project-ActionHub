@@ -1,6 +1,6 @@
 {
   "app": {
-    "name": "app_template"
+    "name": "project_action_hub"
   },
   "paths": {
     "root": ".",
@@ -13,7 +13,7 @@
     "level": "INFO",
     "console_format": "text",
     "retention_days": 14,
-    "service_name": "app_template",
+    "service_name": "project_action_hub",
     "quiet_loggers": [
       "httpx",
       "httpcore",

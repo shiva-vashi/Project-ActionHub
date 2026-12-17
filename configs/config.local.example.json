@@ -1,6 +1,6 @@
 {
   "paths": {
-    "output_dir": "D:/Data/app_template/output"
+    "output_dir": "D:/Data/project_action_hub/output"
   },
   "logging": {
     "console_format": "text"

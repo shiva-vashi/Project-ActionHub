@@ -107,7 +107,9 @@ the folder to `tasks.MIGRATIONS`:
 ```python
 from importlib.resources import files
 
-MIGRATIONS: tuple[MigrationSource, ...] = (MigrationSource("orders", files("app_template.ops.orders") / "migrations"),)
+MIGRATIONS: tuple[MigrationSource, ...] = (
+    MigrationSource("orders", files("project_action_hub.ops.orders") / "migrations"),
+)
 ```
 
 Each source numbers its files on its own and applies after the core's, once, when the engine opens. Never edit a

@@ -5,9 +5,11 @@ from pathlib import Path
 
 import pytest
 
-import app_template.core.tasking.executor as executor_module
-from app_template.core.logging import LogContext, LogEvent
-from app_template.core.tasking import (
+import project_action_hub.core.tasking.executor as executor_module
+from helpers.clock import FakeClock
+from helpers.engine import claim, make_engine, submit
+from project_action_hub.core.logging import LogContext, LogEvent
+from project_action_hub.core.tasking import (
     EXIT_BUSY,
     EXIT_CANCELLED,
     EXIT_FAILED,
@@ -18,9 +20,7 @@ from app_template.core.tasking import (
     execute_run,
     run_steps,
 )
-from app_template.core.tasking.locks import FileLock, release_all
-from helpers.clock import FakeClock
-from helpers.engine import claim, make_engine, submit
+from project_action_hub.core.tasking.locks import FileLock, release_all
 
 
 def test_execute_run_success_records_result_output_and_pid(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:

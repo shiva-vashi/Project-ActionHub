@@ -5,8 +5,8 @@ from pathlib import Path
 
 import pytest
 
-from app_template.core.config import Environment, load_config
-from app_template.core.config.loader import SECRETS_FILE, SECRETS_TEMPLATE_FILE, flatten, is_secret
+from project_action_hub.core.config import Environment, load_config
+from project_action_hub.core.config.loader import SECRETS_FILE, SECRETS_TEMPLATE_FILE, flatten, is_secret
 
 CONFIG_DIR = Path(__file__).resolve().parents[2] / "configs"
 

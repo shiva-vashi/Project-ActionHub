@@ -29,7 +29,7 @@ On a branch from `stage`:
 
 1. **`pyproject.toml`:** set `version = "<version>"` under `[project]`. For a pre-release, use its base version
    (`1.1.0` for `1.1.0-rc.1`).
-2. **`uv.lock`:** run `uv lock`, which records the new version (`Updated app-template v1.0.1 -> v1.1.0`).
+2. **`uv.lock`:** run `uv lock`, which records the new version (`Updated project-action-hub v1.0.1 -> v1.1.0`).
 3. **`CHANGELOG.md`:** rename `## [Unreleased]` to `## [<version>] - <YYYY-MM-DD>` and put an empty
    `## [Unreleased]` above it. That section becomes the release notes; without one, the notes use `[Unreleased]`.
 

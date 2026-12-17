@@ -8,12 +8,12 @@ from pathlib import Path
 
 import pytest
 
-from app_template.core.config import load_config
-from app_template.core.logging import LogContext
-from app_template.core.tasking import Dispatcher, Engine, RunStatus, SubprocessLauncher, TaskQueue, open_engine
-from app_template.core.tasking.locks import is_locked
 from helpers.config import base_config, write_config_dir
 from helpers.engine import build_registry
+from project_action_hub.core.config import load_config
+from project_action_hub.core.logging import LogContext
+from project_action_hub.core.tasking import Dispatcher, Engine, RunStatus, SubprocessLauncher, TaskQueue, open_engine
+from project_action_hub.core.tasking.locks import is_locked
 
 pytestmark = pytest.mark.integration
 
@@ -43,7 +43,7 @@ def test_file_lock_is_released_when_its_process_is_killed(tmp_path: Path) -> Non
     # Arrange
     path = tmp_path / "held.lock"
     script = (
-        "import sys, time; from pathlib import Path; from app_template.core.tasking.locks import FileLock; "
+        "import sys, time; from pathlib import Path; from project_action_hub.core.tasking.locks import FileLock; "
         f"lock = FileLock(Path(r'{path}')); assert lock.try_acquire(); print('held', flush=True); time.sleep(60)"
     )
     child = subprocess.Popen([sys.executable, "-c", script], stdout=subprocess.PIPE, text=True)  # noqa: S603

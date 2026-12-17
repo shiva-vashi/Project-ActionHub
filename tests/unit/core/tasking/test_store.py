@@ -4,10 +4,10 @@ from pathlib import Path
 
 import pytest
 
-from app_template.core.exceptions import InvalidRunStateError, RunNotFoundError
-from app_template.core.tasking import RunStatus, StepStatus
 from helpers.clock import FakeClock
 from helpers.engine import claim, make_engine, submit
+from project_action_hub.core.exceptions import InvalidRunStateError, RunNotFoundError
+from project_action_hub.core.tasking import RunStatus, StepStatus
 
 
 def test_enqueue_stores_a_queued_run_with_its_request(tmp_path: Path) -> None:

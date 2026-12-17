@@ -5,11 +5,11 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from app_template import tasks
-from app_template.core.exceptions import ConfigError
-from app_template.core.logging import LogContext
-from app_template.interfaces import web
 from helpers.app import make_app
+from project_action_hub import tasks
+from project_action_hub.core.exceptions import ConfigError
+from project_action_hub.core.logging import LogContext
+from project_action_hub.interfaces import web
 
 SAME_SITE = {"Origin": "http://testserver"}
 

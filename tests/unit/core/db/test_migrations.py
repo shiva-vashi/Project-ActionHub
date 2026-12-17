@@ -6,7 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from app_template.core.db import (
+from helpers.clock import FakeClock
+from project_action_hub.core.db import (
     CORE_MIGRATIONS,
     MigrationError,
     MigrationSource,
@@ -14,7 +15,6 @@ from app_template.core.db import (
     connect,
     transaction,
 )
-from helpers.clock import FakeClock
 
 
 def source(tmp_path: Path, files: dict[str, str], name: str = "feature") -> MigrationSource:

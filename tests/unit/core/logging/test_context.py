@@ -4,8 +4,8 @@ import logging
 
 import pytest
 
-from app_template.core.logging import Category, LogContext, LogEvent, Outcome, current
-from app_template.core.logging.context import accept_tracking_id, new_run_id, new_tracking_id
+from project_action_hub.core.logging import Category, LogContext, LogEvent, Outcome, current
+from project_action_hub.core.logging.context import accept_tracking_id, new_run_id, new_tracking_id
 
 
 def events(caplog: pytest.LogCaptureFixture) -> list[LogEvent]:
@@ -255,7 +255,7 @@ def test_for_logger_sends_through_named_logger(caplog: pytest.LogCaptureFixture)
     caplog.set_level(logging.INFO)
 
     # Act
-    LogContext.start("trk-1").for_logger("app_template.ops.orders").info("hello")
+    LogContext.start("trk-1").for_logger("project_action_hub.ops.orders").info("hello")
 
     # Assert
-    assert caplog.records[0].name == "app_template.ops.orders"
+    assert caplog.records[0].name == "project_action_hub.ops.orders"

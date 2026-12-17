@@ -1,0 +1,5 @@
+{
+  "template": "shiva-vashi/python-repo-template",
+  "name": "project-action-hub",
+  "package": "project_action_hub"
+}

@@ -4,8 +4,8 @@ from pathlib import Path
 
 import pytest
 
-from app_template.core.config import PathsSettings, ensure_folders, resolve_paths
-from app_template.core.exceptions import ConfigError
+from project_action_hub.core.config import PathsSettings, ensure_folders, resolve_paths
+from project_action_hub.core.exceptions import ConfigError
 
 
 def settings(root: str = ".", **folders: str) -> PathsSettings:

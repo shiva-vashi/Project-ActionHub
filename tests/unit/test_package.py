@@ -2,15 +2,15 @@
 
 from importlib.metadata import version
 
-import app_template
+import project_action_hub
 
 
 def test_version_installed_package_matches_distribution_metadata() -> None:
     # Arrange
-    expected = version("app-template")
+    expected = version("project-action-hub")
 
     # Act
-    actual = app_template.__version__
+    actual = project_action_hub.__version__
 
     # Assert
     assert actual == expected

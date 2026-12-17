@@ -9,10 +9,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # tests/, for `helpers`
 
-from app_template.core.config import load_config
-from app_template.core.logging import configure_run_logging
-from app_template.core.tasking import execute_run, open_engine
 from helpers.engine import build_registry
+from project_action_hub.core.config import load_config
+from project_action_hub.core.logging import configure_run_logging
+from project_action_hub.core.tasking import execute_run, open_engine
 
 
 def main() -> int:

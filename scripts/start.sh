@@ -8,4 +8,4 @@ case "${1:-}" in
 esac
 cd "$(dirname "$0")/.."
 export APP_ENV="${APP_ENV:-dev}"
-exec uv run --no-sync python -m app_template "$@"
+exec uv run --no-sync python -m project_action_hub "$@"

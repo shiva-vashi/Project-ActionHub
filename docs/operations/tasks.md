@@ -7,7 +7,7 @@ last_updated: 2026-12-12
 
 [Docs](../INDEX.md) › Operations › Tasks
 
-Work runs as **task runs**. A caller queues a run; a **worker** (the dispatcher, `src/app_template/core/tasking/`)
+Work runs as **task runs**. A caller queues a run; a **worker** (the dispatcher, `src/project_action_hub/core/tasking/`)
 starts it in its own process when a lock slot is free, watches it, and records how it ended. Runs and their steps are
 kept in SQLite (`<metadata_dir>/app.db`), so the queue and the history survive restarts.
 
@@ -99,7 +99,7 @@ Every hour the worker removes:
 | `task_runs` | run: task, params, scope, tracking ID, priority, status, attempt, times, worker, PID, exit code, error, result |
 | `task_steps` | step of an attempt: name, status, start and finish times, error |
 
-Migrations are numbered SQL files in `src/app_template/core/db/migrations/`, applied in order at startup; a feature
+Migrations are numbered SQL files in `src/project_action_hub/core/db/migrations/`, applied in order at startup; a feature
 with its own tables adds its own folder to `tasks.MIGRATIONS` (see [Adding a task](../template/adding-a-task.md)).
 
 ## Declaring a task
@@ -107,8 +107,8 @@ with its own tables adds its own folder to `tasks.MIGRATIONS` (see [Adding a tas
 ```python
 from pydantic import BaseModel
 
-from app_template.core.tasking import TaskContext
-from app_template.tasks import REGISTRY  # in src/app_template/tasks.py itself
+from project_action_hub.core.tasking import TaskContext
+from project_action_hub.tasks import REGISTRY  # in src/project_action_hub/tasks.py itself
 
 
 class ImportParams(BaseModel):
@@ -125,7 +125,7 @@ def import_orders(ctx: TaskContext, params: ImportParams) -> dict[str, int]:
     return {"rows": len(rows)}
 ```
 
-Declare tasks in `src/app_template/tasks.py`: the function only wires services (from `bootstrap.build_services`) to
+Declare tasks in `src/project_action_hub/tasks.py`: the function only wires services (from `bootstrap.build_services`) to
 an ops feature, as `word-count` does with `ops/reports/`. Options on `task(...)`: `needs_scope`, `exclusive`, `supports_dry_run`, `priority` (the default when the caller gives
 none), `max_attempts` and `timeout_seconds` (override the `tasks` settings). Pass the step's `log` to everything the
 step calls, so their events carry the run's IDs.
