@@ -1,6 +1,6 @@
 ---
 title: Adding a task
-last_updated: 2026-12-12
+last_updated: 2026-12-17
 ---
 
 # Adding a task
@@ -96,6 +96,7 @@ pick the task up from the registry with no changes. Options:
 | `priority` | `0` | the run's priority when the caller gives none (higher runs first) |
 | `max_attempts` | `tasks.max_attempts` | attempts for a retryable failure |
 | `timeout_seconds` | `tasks.timeout_seconds` | terminate a run that takes longer |
+| `internal` | `False` | queued only through its own call in `tasks.py`, which checks what the inputs model can't: not listed by `tasks`, the API or the web UI, and refused when queued by name (`repo-task` is one) |
 
 See [Tasks](../operations/tasks.md) for how runs are queued, retried and cancelled.
 

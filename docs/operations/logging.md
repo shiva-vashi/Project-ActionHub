@@ -1,6 +1,6 @@
 ---
 title: Logging
-last_updated: 2026-12-12
+last_updated: 2026-12-17
 ---
 
 # Logging
@@ -65,10 +65,14 @@ Other ECS fields: `event.dataset` (the category: `run`, `batch`, `item`, `step`,
 | `validation` | no | pydantic `ValidationError` |
 | `dependency_missing` | no | `ImportError` |
 | `interrupted` | no | Ctrl+C |
+| `repo_busy` | yes | a repository's command exited with a code its manifest maps to `busy` |
+| `repo_failed`, `repo_crashed`, `repo_invalid_input` | no | a repository's command exited with a code its manifest maps to `failed`, `crashed` or `invalid_input` (an unlisted code is `failed`) |
+| `repo_not_found` | no | a repository's program or working folder is missing |
 | `unknown` | no | anything else |
 
 A project adds its own codes with `CLASSIFIER.register(...)` (`project_action_hub.core.logging`); registered rules are
-asked before the built-in ones.
+asked before the built-in ones. The `repo_*` codes come from `RepoRunError`, registered by `tasks.py`; see
+[Task contract](../reference/task-contract.md#running-a-repository-task).
 
 ## Finding a request's logs
 

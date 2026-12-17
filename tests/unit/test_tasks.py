@@ -20,10 +20,10 @@ from project_action_hub.core.tasking.locks import release_all
 CTX = LogContext.start("trk-tasks")
 
 
-def test_registry_declares_repo_task_without_its_own_timeout() -> None:
+def test_registry_declares_repo_task_internal_without_its_own_timeout() -> None:
     spec = tasks.REGISTRY.get("repo-task")
     assert spec.supports_dry_run
-    assert (spec.exclusive, spec.timeout_seconds) == (False, 0)
+    assert (spec.exclusive, spec.timeout_seconds, spec.internal) == (False, 0, True)
 
 
 def test_registry_declares_word_count() -> None:

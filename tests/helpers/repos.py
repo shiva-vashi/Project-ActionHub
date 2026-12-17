@@ -91,6 +91,7 @@ def write_repo(folder: Path, document: object, manifest_file: str = "task-manife
 
 # A tiny repository whose command line is a Python script, for running tasks for real. It writes progress events
 # to ACTIONHUB_EVENTS_FILE when that's set, prints to standard output and error, sleeps, and exits with a given code.
+# With --busy-once, its first run reports one item and exits busy (3), leaving busy.marker in the repository.
 TOOL_SCRIPT = """
 import argparse, json, os, sys, time
 
@@ -100,6 +101,7 @@ parser.add_argument("count", nargs="?", type=int, default=0)
 parser.add_argument("--code", type=int, default=0)
 parser.add_argument("--sleep", type=float, default=0)
 parser.add_argument("--bad-events", action="store_true")
+parser.add_argument("--busy-once", action="store_true")
 parser.add_argument("--dry-run", action="store_true")
 args = parser.parse_args()
 events = os.environ.get("ACTIONHUB_EVENTS_FILE")
@@ -117,6 +119,11 @@ if args.action == "hello":
     print(f"hello from {os.getcwd()}; APP_ENV={os.environ.get('APP_ENV', '-')}")
     sys.exit(0)
 emit("run.started")
+if args.busy_once and not os.path.exists("busy.marker"):
+    open("busy.marker", "w").close()
+    emit("item.started", item={"id": "waiting", "name": "Waiting"})
+    emit("log", message="busy: try again")
+    sys.exit(3)
 if args.bad_events and events:
     with open(events, "a", encoding="utf-8") as file:
         file.write("not json\\n")
@@ -162,6 +169,11 @@ def tool_manifest(name: str = "Tool-Repo") -> dict[str, Any]:
                             "type": "boolean",
                             "description": "Write broken event lines",
                             "x-cli": {"flag": "--bad-events", "kind": "switch"},
+                        },
+                        "busy_once": {
+                            "type": "boolean",
+                            "description": "Exit busy the first time",
+                            "x-cli": {"flag": "--busy-once", "kind": "switch"},
                         },
                     },
                 },

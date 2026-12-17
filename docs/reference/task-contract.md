@@ -38,11 +38,21 @@ sequenceDiagram
     participant Repo as App repository
     participant CLI as App command line
 
-    Hub->>Repo: On reload, copy task-manifest.json
-    Hub->>Hub: Check it against the official schema
-    Hub->>Hub: Build the command line from the manifest
-    Hub->>+CLI: Start it with ACTIONHUB_RUN_ID and ACTIONHUB_EVENTS_FILE
-    CLI-->>Hub: Progress events, one JSON line each
+    Hub->>Repo: On reload, read task-manifest.json
+    Hub->>Hub: Check it against the official schema and save a copy
+    Hub->>Hub: On queue, check the inputs against the task's schema
+    Hub->>Hub: On run, build the command line from the copy
+    opt exclusive task
+        Hub->>Hub: Wait for the repository's run lock
+    end
+    Hub->>+CLI: Start it in invoke.cwd, without a shell, with ACTIONHUB_RUN_ID and ACTIONHUB_EVENTS_FILE
+    loop while it runs
+        CLI-->>Hub: Progress events, one JSON line each
+        Hub->>Hub: Check and store each line
+    end
+    alt cancel or timeout
+        Hub->>CLI: Kill it and every process it started
+    end
     CLI-->>-Hub: Exit code
     Hub->>Hub: Map the exit code to the run's outcome
 ```
@@ -219,7 +229,9 @@ killed before `run.finished` still ends by its exit code.
 ## Running a repository task
 
 Queue a run with `project-action-hub run-repo REPO TASK -p key=value ...` (see
-[Running the app](../operations/running.md#console)). Before anything is stored, ActionHub checks that the repository
+[Running the app](../operations/running.md#console)), with a task's form in the web UI, or with the API's
+`POST /repos/{repo}/tasks/{task}` ([Running the app](../operations/running.md#api)). Each calls
+`tasks.queue_repo_task()`; `repo-task` itself can't be queued by name. Before anything is stored, ActionHub checks that the repository
 is usable, the task exists, the inputs fit the task's `inputs` schema (types, enums, ranges) and `build_argv`, and a
 dry run is asked only of a task with `supports_dry_run`.
 
@@ -250,8 +262,8 @@ folder fails it with `repo_not_found`.
 
 The run's progress is kept in the database (see [Tasks](../operations/tasks.md#tables)): `done` and `total` from the
 latest `progress`, every item with its status and error, the `run.finished` outcome, and a log line for every event
-message and error. `project-action-hub show RUN_ID` prints it, and `tasks.repo_progress()` returns it for the web
-pages. A new attempt starts its progress afresh.
+message and error. `project-action-hub show RUN_ID` prints it, the web UI's run page shows it live, the API's `GET /runs/{run_id}`
+returns it as `progress`, and `tasks.repo_progress()` returns it to any interface. A new attempt starts its progress afresh.
 
 ## Versions
 

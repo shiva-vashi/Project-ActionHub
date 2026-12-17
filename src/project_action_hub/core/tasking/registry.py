@@ -43,6 +43,7 @@ class TaskSpec:
     priority: int = 0  # default priority when the caller gives none
     max_attempts: int | None = None  # overrides tasks.max_attempts
     timeout_seconds: float | None = None  # overrides tasks.timeout_seconds
+    internal: bool = False  # queued only through its own call in tasks.py: not listed, and refused by name
 
 
 class TaskRegistry:
@@ -61,6 +62,7 @@ class TaskRegistry:
         priority: int = 0,
         max_attempts: int | None = None,
         timeout_seconds: float | None = None,
+        internal: bool = False,
     ) -> Callable[[TaskFunction], TaskFunction]:
         """Register the decorated function as the task `name`."""
 
@@ -77,6 +79,7 @@ class TaskRegistry:
                     priority=priority,
                     max_attempts=max_attempts,
                     timeout_seconds=timeout_seconds,
+                    internal=internal,
                 )
             )
             return run

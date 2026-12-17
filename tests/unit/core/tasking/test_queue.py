@@ -114,6 +114,27 @@ def test_submit_dry_run_only_for_tasks_that_support_it(tmp_path: Path) -> None:
         tasks.submit("fail", ctx=CTX, dry_run=True)
 
 
+def test_internal_task_is_not_listed_and_is_queued_only_through_its_own_call(tmp_path: Path) -> None:
+    # Arrange
+    registry = TaskRegistry()
+    registry.task("public", help="listed")(lambda _ctx, _params: None)
+    registry.task("hidden", help="queue it with its own call", internal=True)(lambda _ctx, _params: None)
+    tasks = TaskQueue(make_engine(tmp_path, registry=registry))
+
+    # Act
+    listed = [spec.name for spec in tasks.tasks()]
+    queued = tasks.submit("hidden", ctx=CTX, allow_internal=True)
+
+    # Assert
+    assert listed == ["public"]
+    assert queued.task == "hidden"
+    with pytest.raises(InvalidRequestError, match="hidden can't be queued by name: queue it with its own call"):
+        tasks.submit("hidden", ctx=CTX)
+    with pytest.raises(InvalidRequestError, match="can't be queued by name"):
+        tasks.submit_each("hidden", ["alpha"], ctx=CTX)
+    assert len(tasks.queued()) == 1
+
+
 def test_submit_each_queues_one_run_per_scope_after_checking_all(tmp_path: Path) -> None:
     # Arrange
     tasks = queue(tmp_path, scopes={"alpha": {}, "beta": {}})

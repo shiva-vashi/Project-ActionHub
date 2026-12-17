@@ -77,14 +77,18 @@ JSON over HTTP; FastAPI's docs are at `/docs`.
 | `POST /runs` | queue a run: `{"task", "params", "scope", "priority", "dry_run"}` → `201` and the run |
 | `GET /runs?status=&task=&limit=` | recent runs |
 | `GET /runs/queue` | running, then queued runs |
-| `GET /runs/{run_id}` | the run and its steps |
+| `GET /runs/{run_id}` | the run, its steps and `progress`: a repository task run's progress, else `null` |
 | `POST /runs/{run_id}/cancel` | cancel it |
 | `PATCH /runs/{run_id}` | `{"priority": N}` |
+| `GET /repos` | the onboarded repositories: `name`, `path`, `ok`, `problems`, and `tasks` with each one's `inputs` schema |
+| `GET /repos/{repo}` | one of them |
+| `POST /repos/reload` | read `repos.json` and the manifests again → `{"loaded_at", "repos"}` |
+| `POST /repos/{repo}/tasks/{task}` | queue a run of a repository's task: `{"inputs", "priority", "dry_run"}` → `201` and the run |
 
 - **Tracking:** send `X-Tracking-ID` (or `X-Request-ID`) and the request, its run and the run's steps log under it;
   the response returns it in `X-Tracking-ID`. Each request logs one `http.request` event with status and duration.
-- **Errors:** `{"error", "detail", "tracking_id"}` with `404` unknown task or run, `409` the run's state forbids it,
-  `422` bad input.
+- **Errors:** `{"error", "detail", "tracking_id"}` with `404` unknown task, run or repository, `409` the run's state
+  forbids it, `422` bad input, `503` the repositories can't be read.
 - **Access:** only `Host` headers in `server.allowed_hosts` are served. With `APP__SERVER__API_TOKEN` set, every call
   but `/health` needs `Authorization: Bearer <token>`. The API refuses to listen beyond this machine without a token.
 

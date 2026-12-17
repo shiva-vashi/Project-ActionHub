@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from helpers.app import make_app
-from helpers.repos import onboard_tool_repo
+from helpers.repos import onboard_tool_repo, tool_manifest, write_repo
 from project_action_hub import tasks
 from project_action_hub.core.logging import LogContext
 from project_action_hub.core.tasking import Dispatcher, RunStatus, SubprocessLauncher
@@ -121,3 +121,48 @@ def test_run_here_runs_a_prints_only_task_in_the_repository(tmp_path: Path) -> N
     assert code == 0
     assert record.result is not None
     assert record.result["output"].strip() == f"hello from {root.resolve()}; APP_ENV=-"
+
+
+def test_a_run_uses_the_manifest_copy_saved_at_reload_not_the_live_manifest(tmp_path: Path) -> None:
+    # Arrange: queue a run, then change the repository's manifest so `make` would only say hello
+    root = onboard_tool_repo(tmp_path)
+    app = make_app(tmp_path)
+    run = tasks.queue_repo_task(app, "Tool-Repo", "make", {"count": 2}, ctx=CTX)
+    changed = tool_manifest()
+    changed["tasks"][0]["argv"] = ["hello"]
+    write_repo(root, changed)
+
+    # Act
+    code = tasks.run_here(app, run.run_id)
+
+    # Assert: the copy's argv ran, so the items were made
+    progress = tasks.repo_progress(app, run.run_id)
+    assert code == 0
+    assert progress is not None
+    assert progress.argv[-2:] == ["make", "2"]
+    assert [item.item_id for item in progress.items] == ["item-0", "item-1"]
+
+
+def test_a_busy_exit_is_retried_and_the_next_attempt_starts_its_progress_afresh(tmp_path: Path) -> None:
+    # Arrange
+    onboard_tool_repo(tmp_path)
+    app = make_app(tmp_path, max_attempts=2, retry_backoff_seconds=0)
+    run = tasks.queue_repo_task(app, "Tool-Repo", "make", {"count": 1, "busy_once": True}, ctx=CTX)
+
+    # Act
+    tasks.run_here(app, run.run_id)
+    after_busy = app.queue.get(run.run_id)
+    busy_progress = tasks.repo_progress(app, run.run_id)
+    tasks.run_here(app, run.run_id)
+
+    # Assert: the busy attempt went back to the queue, and the second one replaced its progress
+    record = app.queue.get(run.run_id)
+    progress = tasks.repo_progress(app, run.run_id)
+    assert (after_busy.status, after_busy.error_code, after_busy.attempt) == (RunStatus.QUEUED, "repo_busy", 1)
+    assert busy_progress is not None
+    assert [item.item_id for item in busy_progress.items] == ["waiting"]
+    assert (record.status, record.attempt) == (RunStatus.SUCCEEDED, 2)
+    assert progress is not None
+    assert (progress.attempt, progress.outcome) == (2, "succeeded")
+    assert [item.item_id for item in progress.items] == ["item-0"]
+    assert all("busy" not in line.message for line in progress.logs)

@@ -1,7 +1,8 @@
 """TaskQueue: what every interface calls to queue, read, cancel and re-prioritise runs.
 
 It checks a request against the task's declaration (inputs, scope, dry run) before anything is stored, so the
-console, the API and the web UI refuse the same mistakes with the same messages.
+console, the API and the web UI refuse the same mistakes with the same messages. An internal task is queued only
+through its own call in tasks.py (allow_internal=True), which checks what the declaration can't.
 """
 
 from collections.abc import Mapping, Sequence
@@ -26,7 +27,8 @@ class TaskQueue:
         self.engine = engine
 
     def tasks(self) -> list[TaskSpec]:
-        return self.engine.registry.all()
+        """The tasks callers can queue by name: every registered task but the internal ones."""
+        return [spec for spec in self.engine.registry.all() if not spec.internal]
 
     def submit(  # noqa: PLR0913 - one keyword per request option
         self,
@@ -38,9 +40,12 @@ class TaskQueue:
         priority: int | None = None,
         dry_run: bool = False,
         source: str = "",
+        allow_internal: bool = False,
     ) -> RunRecord:
         """Queue one run of `task`. Raises UnknownTaskError or InvalidRequestError; nothing is stored then."""
         spec = self.engine.registry.get(task)
+        if spec.internal and not allow_internal:
+            raise InvalidRequestError(f"{spec.name} can't be queued by name: {spec.help}")
         checked = self.check(spec, params or {}, scope=scope, dry_run=dry_run)
         settings = self.engine.config.settings.tasks
         record = self.engine.store.enqueue(
@@ -73,6 +78,8 @@ class TaskQueue:
     ) -> list[RunRecord]:
         """Queue one run per scope, so one scope's failure never stops another's run."""
         spec = self.engine.registry.get(task)
+        if spec.internal:
+            raise InvalidRequestError(f"{spec.name} can't be queued by name: {spec.help}")
         for scope in scopes:  # check them all before queueing any
             self.check(spec, params or {}, scope=scope, dry_run=dry_run)
         return [

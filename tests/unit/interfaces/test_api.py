@@ -6,6 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from helpers.app import make_app
+from helpers.repos import onboard_tool_repo
 from project_action_hub import tasks
 from project_action_hub.core.exceptions import ConfigError
 from project_action_hub.interfaces import api
@@ -67,8 +68,8 @@ def test_tasks_lists_each_task_with_its_input_schema(tmp_path: Path) -> None:
     body = client(tmp_path)[0].get("/tasks").json()
 
     # Assert
-    assert [t["name"] for t in body] == ["repo-task", "word-count"]
-    assert "pattern" in body[1]["params"]["properties"]
+    assert [t["name"] for t in body] == ["word-count"]
+    assert "pattern" in body[0]["params"]["properties"]
 
 
 def test_submit_queues_a_run_under_the_request_s_tracking_id(tmp_path: Path) -> None:
@@ -105,6 +106,15 @@ def test_submit_errors_map_to_status_codes(tmp_path: Path, body: dict[str, objec
     assert response.status_code == status
     assert response.json()["error"] == error
     assert response.json()["tracking_id"] == response.headers[TRACKING_HEADER]
+
+
+def test_submit_refuses_the_internal_repo_task_by_name(tmp_path: Path) -> None:
+    # Act
+    response = client(tmp_path)[0].post("/runs", json={"task": "repo-task", "params": {"repo": "x", "task": "y"}})
+
+    # Assert
+    assert response.status_code == 422
+    assert "repo-task can't be queued by name" in response.json()["detail"]
 
 
 def test_submit_unknown_field_is_refused(tmp_path: Path) -> None:
@@ -150,3 +160,124 @@ def test_build_remote_host_with_token_listens_on_the_api_port(tmp_path: Path) ->
 
     # Assert
     assert (host, port) == ("0.0.0.0", 8000)  # noqa: S104
+
+
+# Repositories
+
+
+def repo_client(tmp_path: Path) -> tuple[TestClient, tasks.App]:
+    """A client whose app has the tool repository onboarded."""
+    onboard_tool_repo(tmp_path)
+    return client(tmp_path)
+
+
+def test_repos_lists_each_repository_with_its_tasks_and_input_schemas(tmp_path: Path) -> None:
+    # Arrange
+    http, _ = repo_client(tmp_path)
+
+    # Act
+    repos = http.get("/repos").json()
+    one = http.get("/repos/Tool-Repo").json()
+
+    # Assert
+    assert [(r["name"], r["ok"], r["problems"]) for r in repos] == [("Tool-Repo", True, [])]
+    assert one == repos[0]
+    make = one["tasks"][0]
+    assert (make["name"], make["exclusive"], make["supports_dry_run"]) == ("make", True, True)
+    assert make["inputs"]["required"] == ["count"]
+
+
+def test_reload_reads_the_repositories_again(tmp_path: Path) -> None:
+    # Arrange
+    http, _ = client(tmp_path)
+    onboard_tool_repo(tmp_path)
+
+    # Act
+    body = http.post("/repos/reload").json()
+
+    # Assert
+    assert [r["name"] for r in body["repos"]] == ["Tool-Repo"]
+    assert body["loaded_at"]
+
+
+def test_queue_repo_task_queues_a_run_and_its_progress_is_readable(tmp_path: Path) -> None:
+    # Arrange
+    http, app = repo_client(tmp_path)
+
+    # Act
+    queued = http.post("/repos/Tool-Repo/tasks/make", json={"inputs": {"count": 1}, "priority": 4, "dry_run": True})
+    run_id = queued.json()["run_id"]
+    before = http.get(f"/runs/{run_id}").json()
+    tasks.run_here(app, run_id)
+    after = http.get(f"/runs/{run_id}").json()
+
+    # Assert
+    body = queued.json()
+    assert queued.status_code == 201
+    assert (body["task"], body["priority"], body["dry_run"], body["source"]) == ("repo-task", 4, True, "api")
+    assert body["params"] == {"repo": "Tool-Repo", "task": "make", "inputs": {"count": 1}}
+    assert before["progress"] is None
+    assert after["status"] == "succeeded"
+    assert (after["progress"]["outcome"], after["progress"]["done"]) == ("succeeded", 1)
+    assert [item["item_id"] for item in after["progress"]["items"]] == ["item-0"]
+
+
+def test_word_count_run_has_no_progress(tmp_path: Path) -> None:
+    # Arrange
+    http, _ = client(tmp_path)
+    run_id = http.post("/runs", json={"task": "word-count"}).json()["run_id"]
+
+    # Act
+    body = http.get(f"/runs/{run_id}").json()
+
+    # Assert
+    assert body["progress"] is None
+
+
+@pytest.mark.parametrize(
+    ("path", "body", "status", "error"),
+    [
+        ("/repos/Nope/tasks/make", {"inputs": {"count": 1}}, 404, "RepoNotFoundError"),
+        ("/repos/Tool-Repo/tasks/nope", {}, 404, "UnknownTaskError"),
+        ("/repos/Tool-Repo/tasks/make", {"inputs": {}}, 422, "InvalidRequestError"),
+        ("/repos/Tool-Repo/tasks/hello", {"dry_run": True}, 422, "InvalidRequestError"),
+        ("/repos/Tool-Repo/tasks/make", {"surprise": 1}, 422, None),
+    ],
+)
+def test_queue_repo_task_errors_map_to_status_codes(
+    tmp_path: Path, path: str, body: dict[str, object], status: int, error: str | None
+) -> None:
+    # Arrange
+    http, app = repo_client(tmp_path)
+
+    # Act
+    response = http.post(path, json=body)
+
+    # Assert
+    assert response.status_code == status
+    if error is not None:
+        assert response.json()["error"] == error
+    assert app.queue.queued() == []
+
+
+def test_repos_without_a_contract_folder_are_unavailable(tmp_path: Path) -> None:
+    # Act
+    response = client(tmp_path)[0].get("/repos")
+
+    # Assert
+    assert response.status_code == 503
+    assert response.json()["error"] == "RepoCatalogError"
+
+
+def test_repos_need_the_token_when_configured(tmp_path: Path) -> None:
+    # Arrange
+    onboard_tool_repo(tmp_path)
+    http, _ = client(tmp_path, api_token=TOKEN)
+
+    # Act
+    refused = http.get("/repos")
+    allowed = http.get("/repos", headers={"Authorization": f"Bearer {TOKEN}"})
+
+    # Assert
+    assert refused.status_code == 401
+    assert allowed.status_code == 200

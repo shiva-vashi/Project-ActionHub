@@ -112,8 +112,10 @@ with its own tables adds its own folder to `tasks.MIGRATIONS` (see [Adding a tas
 ## Repository tasks
 
 Tasks of the onboarded repositories run as the one registered task `repo-task`, whose inputs are
-`{"repo": ..., "task": ..., "inputs": {...}}`. Queue them with `tasks.queue_repo_task()` (the console's `run-repo`),
-which checks the request against the repository's manifest first. They follow the statuses, slots, retries and
+`{"repo": ..., "task": ..., "inputs": {...}}`. Queue them with `tasks.queue_repo_task()` (the console's `run-repo`,
+the web UI's task forms and the API's `POST /repos/{repo}/tasks/{task}`), which checks the request against the
+repository's manifest first. `repo-task` is internal: `tasks` and the API's `GET /tasks` don't list it, and queueing
+it by name is refused. They follow the statuses, slots, retries and
 cancelling above, with these differences:
 
 - A repository task takes one slot. Its manifest's `exclusive` takes the repository's run lock instead

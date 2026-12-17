@@ -37,7 +37,6 @@ from project_action_hub.core.exceptions import (
 from project_action_hub.core.tasking import InvalidRequestError, RunRecord, RunStatus
 from project_action_hub.interfaces.http import add_common_middleware, request_log
 from project_action_hub.interfaces.web.forms import fields_for, parse_inputs
-from project_action_hub.services.repos import Repo, RepoTask
 
 SOURCE = "web"
 TEMPLATES = Path(__file__).parent / "templates"
@@ -81,8 +80,8 @@ class Pages:
     def task_form(  # noqa: PLR0913 - everything the form shows
         self,
         request: Request,
-        repo: Repo,
-        task: RepoTask,
+        repo: tasks.Repo,
+        task: tasks.RepoTask,
         *,
         values: dict[str, str] | None = None,
         dry_run: bool = False,
@@ -257,9 +256,9 @@ def add_repo_routes(web: FastAPI, pages: Pages, same_origin: Dependency) -> None
         return run_redirect(record.run_id)
 
 
-def by_category(repo_tasks: Sequence[RepoTask]) -> list[tuple[str, list[RepoTask]]]:
+def by_category(repo_tasks: Sequence[tasks.RepoTask]) -> list[tuple[str, list[tasks.RepoTask]]]:
     """The tasks grouped by category, the categories by name, then the tasks without one under OTHER."""
-    groups: dict[str, list[RepoTask]] = {}
+    groups: dict[str, list[tasks.RepoTask]] = {}
     for task in repo_tasks:
         groups.setdefault(task.category or OTHER, []).append(task)
     return sorted(groups.items(), key=lambda group: (group[0] == OTHER, group[0].lower()))

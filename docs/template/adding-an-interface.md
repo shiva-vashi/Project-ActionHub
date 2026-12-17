@@ -1,6 +1,6 @@
 ---
 title: Adding an interface
-last_updated: 2026-12-12
+last_updated: 2026-12-17
 ---
 
 # Adding an interface
@@ -12,13 +12,20 @@ does the same thing: parse the request, call `tasks.py`, show the result.
 
 ## Rules
 
-- **Call only `tasks.py`.** Open the app with `tasks.open_app(...)` and use `App.queue` (submit, history, get,
-  steps, cancel, set priority), `tasks.run_here`, `tasks.wait_for`, `tasks.run_worker` or `tasks.backup_database`.
-  Types and errors from `core` (`RunRecord`, `AppError`, `LogContext`) are fine; `ops`, `services` and the engine's
-  internals are not. A new capability goes into `tasks.py` first, so every interface can use it.
+- **Call only `tasks.py`.** Open the app with `tasks.open_app(...)` and use:
+  - `App.queue` for runs: submit, history, get, steps, cancel, set priority;
+  - `App.repos` for the onboarded repositories: `repos()`, `get(name)`, `reload()`;
+  - `tasks.queue_repo_task` to queue a repository's task and `tasks.repo_progress` to read how far its run got;
+  - `tasks.run_here`, `tasks.wait_for`, `tasks.run_worker` and `tasks.backup_database`.
+
+  Types `tasks.py` exports (`tasks.Repo`, `tasks.RepoTask`, `tasks.RepoRunProgress`) and types and errors from
+  `core` (`RunRecord`, `AppError`, `LogContext`) are fine; `ops`, `services` and the engine's internals are not. A
+  new capability goes into `tasks.py` first, so every interface can use it.
 - **Stay independent.** `interfaces.console`, `interfaces.api` and `interfaces.web` never import each other. What
   two of them share goes in a module directly under `interfaces/`, as `http.py` and `server_cli.py` do.
 - **Hold no task logic.** Tasks reach every interface through the registry: adding a task changes no interface.
+  Code that only shapes one interface's input or output stays in that interface, as `interfaces/web/forms.py` turns
+  a repository task's inputs schema into form fields and the posted form back into inputs.
 
 ## A console command
 

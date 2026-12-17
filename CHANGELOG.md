@@ -34,8 +34,21 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - A new web UI: a sidebar layout with a light and a dark theme, a card per onboarded repository with badges and a
   reload button, a page per repository with its tasks by category, a form per task made from its inputs schema, and
   live progress on a repository task's run page ([Running the app](docs/operations/running.md#web-ui)).
+- API calls for the onboarded repositories: `GET /repos`, `GET /repos/{repo}`, `POST /repos/reload` and
+  `POST /repos/{repo}/tasks/{task}`, and `GET /runs/{run_id}` returns a repository task run's `progress`
+  ([Running the app](docs/operations/running.md#api)).
+- Task option `internal`: a task queued only through its own call in `tasks.py`
+  ([Adding a task](docs/template/adding-a-task.md)).
 
 ### Changed
 
 - The web UI's runs page moved from `/` to `/runs`; `/` now lists the onboarded repositories
   ([Running the app](docs/operations/running.md#web-ui)).
+- `repo-task` is internal: `tasks`, the API's `GET /tasks` and the web UI's run form no longer list it, and
+  `POST /runs` and `run repo-task` refuse it with `422`, so a repository task is always checked against its manifest
+  before it's queued ([Tasks](docs/operations/tasks.md#repository-tasks)).
+- The console and the web UI read repositories and progress through `tasks.py` only, as
+  [Adding an interface](docs/template/adding-an-interface.md) requires.
+- Docs: the `repo_*` error codes ([Logging](docs/operations/logging.md#error-codes)), where repository runs keep
+  their files ([Configuration](docs/reference/configuration.md#paths)), and the full run sequence in
+  [Task contract](docs/reference/task-contract.md#how-a-run-works).

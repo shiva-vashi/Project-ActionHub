@@ -28,7 +28,6 @@ from project_action_hub.core.tasking import (
     RunStatus,
     StepRecord,
 )
-from project_action_hub.ops.repo_tasks import RepoRunProgress
 
 PROG_NAME = "project-action-hub"
 SOURCE = "console"
@@ -107,6 +106,8 @@ def _options(ctx: typer.Context) -> Options:
 def list_tasks() -> None:
     """List the tasks that can be queued."""
     for spec in tasks.REGISTRY.all():
+        if spec.internal:
+            continue
         flags = [
             flag
             for flag, on in (
@@ -329,7 +330,7 @@ def show(
         _print_progress(progress)
 
 
-def _print_progress(progress: RepoRunProgress) -> None:
+def _print_progress(progress: tasks.RepoRunProgress) -> None:
     outcome = f" outcome={progress.outcome} exit={progress.exit_code}" if progress.outcome else ""
     typer.echo(f"  repo      {progress.repo} {progress.task} (attempt {progress.attempt}){outcome}")
     typer.echo(f"  command   {shlex.join(progress.argv)}")

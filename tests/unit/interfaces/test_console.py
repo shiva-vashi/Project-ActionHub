@@ -120,6 +120,7 @@ def test_tasks_lists_inputs_and_flags(config_dir: Path, capsys: pytest.CaptureFi
     assert code == EXIT_OK
     assert "word-count" in out
     assert "inputs: pattern; dry-run" in out
+    assert "repo-task" not in out
 
 
 def test_run_queues_and_prints_the_run_id(config_dir: Path, capsys: pytest.CaptureFixture[str]) -> None:

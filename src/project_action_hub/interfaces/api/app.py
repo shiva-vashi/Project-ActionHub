@@ -1,16 +1,22 @@
-"""The HTTP API (JSON): queue runs, read them and their steps, cancel them, change their priority.
+"""The HTTP API (JSON): queue runs of the app's tasks and of the onboarded repositories' tasks, read them, their steps
+and their progress, cancel them, change their priority.
 
-    GET   /health                 no token needed
+    GET   /health                         no token needed
     GET   /tasks
-    POST  /runs                   {"task", "params", "scope", "priority", "dry_run"}  → 201 and the run
+    POST  /runs                           {"task", "params", "scope", "priority", "dry_run"}  → 201 and the run
     GET   /runs?status=&task=&limit=
-    GET   /runs/queue             running runs, then queued runs in start order
-    GET   /runs/{run_id}          the run and its steps
+    GET   /runs/queue                     running runs, then queued runs in start order
+    GET   /runs/{run_id}                  the run, its steps and, for a repository task, its progress
     POST  /runs/{run_id}/cancel
-    PATCH /runs/{run_id}          {"priority"}
+    PATCH /runs/{run_id}                  {"priority"}
+    GET   /repos                          the onboarded repositories and their tasks
+    GET   /repos/{repo}
+    POST  /repos/reload                   read repos.json and the manifests again
+    POST  /repos/{repo}/tasks/{task}      {"inputs", "priority", "dry_run"}  → 201 and the run
 
 With server.api_token set, every call but /health needs `Authorization: Bearer <token>`. Errors are
-{"error", "detail", "tracking_id"} with 404 (unknown task or run), 409 (the run's state forbids it) or 422 (bad input).
+{"error", "detail", "tracking_id"} with 404 (unknown task, run or repository), 409 (the run's state forbids it),
+422 (bad input) or 503 (the repositories can't be read).
 """
 
 import dataclasses
@@ -26,6 +32,8 @@ from project_action_hub.core.exceptions import (
     AppError,
     ConfigError,
     InvalidRunStateError,
+    RepoCatalogError,
+    RepoNotFoundError,
     RunNotFoundError,
     UnknownTaskError,
 )
@@ -36,6 +44,8 @@ SOURCE = "api"
 ERROR_STATUS: dict[type[AppError], int] = {
     UnknownTaskError: status.HTTP_404_NOT_FOUND,
     RunNotFoundError: status.HTTP_404_NOT_FOUND,
+    RepoNotFoundError: status.HTTP_404_NOT_FOUND,
+    RepoCatalogError: status.HTTP_503_SERVICE_UNAVAILABLE,
     InvalidRunStateError: status.HTTP_409_CONFLICT,
     InvalidRequestError: status.HTTP_422_UNPROCESSABLE_CONTENT,
     ConfigError: status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -48,6 +58,14 @@ class SubmitRequest(BaseModel):
     task: str = Field(min_length=1)
     params: dict[str, Any] = Field(default_factory=dict)
     scope: str | None = None
+    priority: int | None = None
+    dry_run: bool = False
+
+
+class RepoTaskRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    inputs: dict[str, Any] = Field(default_factory=dict)
     priority: int | None = None
     dry_run: bool = False
 
@@ -126,7 +144,10 @@ def create_app(app: tasks.App) -> FastAPI:
     @router.get("/runs/{run_id}")
     def get_run(run_id: str) -> dict[str, Any]:
         record = app.queue.get(run_id)
-        return run_json(record, app.queue.steps(run_id))
+        body = run_json(record, app.queue.steps(run_id))
+        progress = tasks.repo_progress(app, run_id)
+        body["progress"] = None if progress is None else dataclasses.asdict(progress)
+        return body
 
     @router.post("/runs/{run_id}/cancel")
     def cancel(run_id: str, request: Request) -> dict[str, Any]:
@@ -136,8 +157,50 @@ def create_app(app: tasks.App) -> FastAPI:
     def set_priority(run_id: str, body: PriorityRequest, request: Request) -> dict[str, Any]:
         return run_json(app.queue.set_priority(run_id, body.priority, ctx=request_log(request)))
 
+    @router.get("/repos")
+    def list_repos() -> list[dict[str, Any]]:
+        return [repo_json(repo) for repo in app.repos.repos()]
+
+    @router.post("/repos/reload")
+    def reload_repos(request: Request) -> dict[str, Any]:
+        snapshot = app.repos.reload()
+        request_log(request).info(f"Reloaded {len(snapshot.repos)} repositories", "api.repos.reload")
+        return {"loaded_at": snapshot.loaded_at.isoformat(), "repos": [repo_json(repo) for repo in snapshot.repos]}
+
+    @router.get("/repos/{name}")
+    def get_repo(name: str) -> dict[str, Any]:
+        return repo_json(app.repos.get(name))
+
+    @router.post("/repos/{name}/tasks/{task}", status_code=status.HTTP_201_CREATED)
+    def queue_repo_task(name: str, task: str, body: RepoTaskRequest, request: Request) -> dict[str, Any]:
+        record = tasks.queue_repo_task(
+            app,
+            name,
+            task,
+            body.inputs,
+            ctx=request_log(request),
+            priority=body.priority,
+            dry_run=body.dry_run,
+            source=SOURCE,
+        )
+        return run_json(record)
+
     api.include_router(router)
     return api
+
+
+def repo_json(repo: tasks.Repo) -> dict[str, Any]:
+    """An onboarded repository and its tasks; a task's `inputs` is its JSON Schema, for building a form."""
+    return {
+        "name": repo.name,
+        "path": str(repo.path),
+        "manifest_path": str(repo.manifest_path),
+        "onboarded": repo.onboarded,
+        "description": repo.description,
+        "ok": repo.ok,
+        "problems": list(repo.problems),
+        "tasks": [dataclasses.asdict(task) for task in repo.tasks],
+    }
 
 
 def run_json(record: RunRecord, steps: list[StepRecord] | None = None) -> dict[str, Any]:

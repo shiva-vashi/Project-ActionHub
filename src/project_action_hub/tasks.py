@@ -49,7 +49,30 @@ from project_action_hub.core.tasking.locks import FileLock
 from project_action_hub.ops import repo_tasks
 from project_action_hub.ops.repo_tasks import RepoRunProgress, RepoTaskParams, run_repo_task
 from project_action_hub.ops.reports import WordCountParams, run_word_count
-from project_action_hub.services.repos import RepoCatalog
+from project_action_hub.services.repos import Repo, RepoCatalog, RepoTask
+
+# What the interfaces use: the calls below, and the types they read, so they import nothing under tasks.py.
+__all__ = [
+    "MIGRATIONS",
+    "REGISTRY",
+    "REPO_TASK",
+    "RUN_CLAIMED_COMMAND",
+    "App",
+    "Repo",
+    "RepoRunProgress",
+    "RepoTask",
+    "backup_database",
+    "child_command",
+    "child_environment",
+    "open_app",
+    "queue_repo_task",
+    "read_config",
+    "repo_progress",
+    "run_claimed",
+    "run_here",
+    "run_worker",
+    "wait_for",
+]
 
 REGISTRY = TaskRegistry()
 
@@ -79,9 +102,11 @@ def word_count(ctx: TaskContext, params: WordCountParams) -> dict[str, Any]:
 @REGISTRY.task(
     REPO_TASK,
     params=RepoTaskParams,
-    help="Run a task of an onboarded repository (queue it with run-repo)",
+    help="Run a task of an onboarded repository: queue it with run-repo, the web UI's task forms, or the API's"
+    " POST /repos/<repo>/tasks/<task>",
     supports_dry_run=True,
     timeout_seconds=0,
+    internal=True,
 )
 def repo_task(ctx: TaskContext, params: RepoTaskParams) -> dict[str, Any]:
     return run_repo_task(ctx, params, build_repo_run_tools(ctx, params.repo))
@@ -157,7 +182,9 @@ def queue_repo_task(  # noqa: PLR0913 - one keyword per request option
         raise InvalidRequestError(f"Invalid inputs for {repo} {task}: {'; '.join(problems)}")
     contract.build_argv(entry.manifest, task, values, dry_run=dry_run)
     params = {"repo": repo, "task": task, "inputs": values}
-    return app.queue.submit(REPO_TASK, params, ctx=ctx, priority=priority, dry_run=dry_run, source=source)
+    return app.queue.submit(
+        REPO_TASK, params, ctx=ctx, priority=priority, dry_run=dry_run, source=source, allow_internal=True
+    )
 
 
 def repo_progress(app: App, run_id: str, *, log_limit: int | None = None) -> RepoRunProgress | None:
