@@ -139,8 +139,17 @@ you call them from. Each takes `-Environment dev|stage|prod` (default `dev`) and
 |---|---|
 | `.\scripts\start-worker.ps1` | the worker |
 | `.\scripts\start-api.ps1 [-ListenHost H] [-Port P]` | the API |
-| `.\scripts\start-web.ps1 [-ListenHost H] [-Port P]` | the web UI |
-| `sh scripts/start.sh worker\|api\|web [options]` | the same on Linux or macOS (`APP_ENV` picks the environment) |
+| `.\scripts\start-web.ps1 [-ListenHost H] [-Port P] [-NoWorker]` | the web UI, and a worker beside it |
+| `sh scripts/start.sh worker\|api\|web [options]` | the same on Linux or macOS (`APP_ENV` picks the environment); `web` starts no worker |
+
+The web UI only queues runs: a worker runs them. So `start-web.ps1` also starts a worker in the same console, and
+Ctrl+C stops both. When the web UI stops some other way, the worker gets 10 seconds to stop by itself before it's
+killed. Pass `-NoWorker` when a worker already runs elsewhere, for example as a scheduled task; more workers do no harm,
+since they share the lock slots.
+
+In VS Code, the **Web** launch configuration and the **Start web** task start the web UI alone. To get a worker too,
+use the **Web + Worker** launch configuration (both under the debugger; stopping one stops both) or the
+**Start web + worker** task (both side by side in the terminal).
 
 `register-scheduled-task.ps1` registers a Task Scheduler job in the `\project-action-hub\` folder that runs as you while
 you're logged on. Add `-WhatIf` to see the job without registering it, and `-Force` to replace one.

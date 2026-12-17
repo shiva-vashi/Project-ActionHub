@@ -62,5 +62,12 @@
       "console": "integratedTerminal",
       "justMyCode": false
     }
+  ],
+  "compounds": [
+    {
+      "name": "Web + Worker",
+      "configurations": ["Web", "Worker"],
+      "stopAll": true
+    }
   ]
 }

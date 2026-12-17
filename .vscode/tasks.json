@@ -123,6 +123,13 @@
       },
       "isBackground": true,
       "problemMatcher": []
+    },
+    {
+      "label": "Start web + worker",
+      "detail": "Start web and Start worker side by side, so the runs the web UI queues get run",
+      "dependsOrder": "parallel",
+      "dependsOn": ["Start web", "Start worker"],
+      "problemMatcher": []
     }
   ]
 }

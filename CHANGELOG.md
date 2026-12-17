@@ -42,6 +42,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Changed
 
+- `scripts/start-web.ps1` also starts a worker in the same console, so runs queued from the web UI get run; Ctrl+C
+  stops both, and `-NoWorker` starts the web UI alone ([Running the app](docs/operations/running.md#scripts)).
+- VS Code: the **Web + Worker** launch configuration and the **Start web + worker** task start the web UI and a worker
+  together ([Running the app](docs/operations/running.md#scripts)).
 - README rewritten: what ActionHub does, a flow diagram, quick start, onboarding steps, a docs table and badges; the
   package description in `pyproject.toml` now describes ActionHub instead of the template.
 - The web UI's runs page moved from `/` to `/runs`; `/` now lists the onboarded repositories
