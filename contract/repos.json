@@ -1,4 +1,26 @@
 {
   "schema_version": "1",
-  "repos": []
+  "repos": [
+    {
+      "name": "Project-Rudra",
+      "path": "D:/Work/Orgs/shiva-vashi/Project-Rudra",
+      "manifest": "task-manifest.json",
+      "generate": [
+        "uv",
+        "run",
+        "python",
+        "main.py",
+        "--write-task-manifest"
+      ],
+      "test": [
+        "uv",
+        "run",
+        "python",
+        "-m",
+        "pytest",
+        "tests/test_actionhub_contract.py"
+      ],
+      "onboarded": "2026-12-17"
+    }
+  ]
 }
