@@ -1,0 +1,206 @@
+---
+title: Task contract
+last_updated: 2026-12-17
+---
+
+# Task contract
+
+[Docs](../INDEX.md) › Reference › Task contract
+
+ActionHub runs other apps' tasks through their command line. It knows nothing about any app's code. Each app
+publishes a **task manifest** that lists its tasks and their inputs and says how to run them. While a task runs, the
+app writes **progress events** to a file ActionHub chooses. This page defines both. It is version **1** of the
+contract.
+
+## Files
+
+The official contract lives in this repository's `contract/` folder:
+
+| File | What it is |
+|---|---|
+| `task-manifest.schema.json` | The JSON Schema of an app's `task-manifest.json` |
+| `progress-event.schema.json` | The JSON Schema of one line of a run's events file |
+| `validate.py` | Checks a manifest, an events file or `repos.json`, and builds a task's command line |
+| `repos.json` | The onboarding list: every repository ActionHub reads tasks from |
+| `repos.schema.json` | The JSON Schema of `repos.json` |
+| `CHANGELOG.md` | What changed in each contract version |
+
+Every onboarded repository keeps a copy of the first three files in its own `contract/actionhub/` folder, so its unit
+tests run on their own. The copies are never edited in place: the `actionhub-sync` skill copies the official files
+over them.
+
+## How a run works
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant Hub as ActionHub
+    participant Repo as App repository
+    participant CLI as App command line
+
+    Hub->>Repo: On reload, copy task-manifest.json
+    Hub->>Hub: Check it against the official schema
+    Hub->>Hub: Build the command line from the manifest
+    Hub->>+CLI: Start it with ACTIONHUB_RUN_ID and ACTIONHUB_EVENTS_FILE
+    CLI-->>Hub: Progress events, one JSON line each
+    CLI-->>-Hub: Exit code
+    Hub->>Hub: Map the exit code to the run's outcome
+```
+
+## The task manifest
+
+Each app commits `task-manifest.json` at its repository root. The app generates it from its own task registry, and a
+unit test fails when the committed file is out of date.
+
+| Field | Required | Meaning |
+|---|---|---|
+| `schema_version` | Yes | `"1"` |
+| `app.name`, `app.description` | Yes | What ActionHub shows for the app |
+| `invoke.command` | Yes | The program and fixed arguments, run from the repository root |
+| `invoke.cwd` | No | The folder to run in, relative to the root (default `.`) |
+| `invoke.dry_run_args` | No | Arguments added for a dry run, such as `["--dry-run"]` |
+| `invoke.exit_codes` | No | What each exit code means; a code not listed means `failed` |
+| `tasks[]` | Yes | Every task, described below |
+
+Each task has these fields:
+
+| Field | Required | Meaning |
+|---|---|---|
+| `name` | Yes | Lower case, digits and hyphens; unique within the app |
+| `description` | Yes | What the task does |
+| `argv` | Yes | The arguments that select the task, with placeholders |
+| `inputs` | Yes | A JSON Schema object: `properties`, `required` and optional `x-rules` |
+| `category` | No | A group to show the task under |
+| `exclusive` | No | The task takes the app's run lock |
+| `supports_dry_run` | No | The task honours `invoke.dry_run_args` |
+| `prints_only` | No | The task prints an answer and exits, with no progress events |
+
+Every input needs a `type` and a `description`. An input is **required** when its name is in `required`. Every other
+input is optional, and its `default` says what the app uses when it isn't given.
+
+### Placing inputs on the command line
+
+ActionHub builds the command line in this order:
+
+1. `invoke.command`.
+2. The task's `argv`, with its placeholders filled in:
+   - `{name}` is replaced by the required input `name`.
+   - `{name?}` is replaced by the optional input `name`, and dropped when it isn't given.
+   - `{inputs_json}` is replaced by every given input as one JSON object.
+3. Every other given input, by its `x-cli` flag:
+   - `value`: the flag, then the value.
+   - `switch`: the flag alone, when the input is true.
+   - `list`: the flag, then every item.
+4. `invoke.dry_run_args`, for a dry run.
+
+An app whose flags each carry one input uses placeholders and `x-cli`. This is part of Project-Rudra's manifest:
+
+```json
+{
+  "name": "create-playlist",
+  "description": "Create a playlist: topics.json, the YouTube playlist, and a gallery folder",
+  "argv": ["--create-playlist", "{name}"],
+  "inputs": {
+    "type": "object",
+    "required": ["name"],
+    "properties": {
+      "name": {"type": "string", "description": "The playlist's name"},
+      "tone": {"type": "string", "description": "The playlist's tone", "x-cli": {"flag": "--tone"}},
+      "channel": {"type": "string", "description": "The channel folder", "x-cli": {"flag": "--channel"}}
+    }
+  },
+  "exclusive": true,
+  "supports_dry_run": true
+}
+```
+
+With `name` set to `Ancient Temples` and `tone` set to `calm`, ActionHub runs
+`uv run python main.py --create-playlist "Ancient Temples" --tone calm`.
+
+An app made from the Python Repo Template takes every input as one JSON object:
+
+```json
+{
+  "name": "word-count",
+  "description": "Count the words in the input files matching a pattern and write word_counts.json",
+  "argv": ["run", "word-count", "--params", "{inputs_json}", "--now"],
+  "inputs": {
+    "type": "object",
+    "required": ["pattern"],
+    "properties": {"pattern": {"type": "string", "description": "Which input files to count"}}
+  },
+  "supports_dry_run": true
+}
+```
+
+### Rules the schema can't express
+
+`validate.py manifest` checks these on top of the schema:
+
+- Task names are unique.
+- Every name in `required` is an input.
+- Every placeholder names an input, and `{name}` is used only for a required input.
+- Every input has a place on the command line: a placeholder, an `x-cli` flag, or `{inputs_json}`.
+- An input placed by a placeholder has no `x-cli`.
+- An `x-cli` switch is a boolean, and an `x-cli` list is an array.
+- A task with `supports_dry_run` needs `invoke.dry_run_args`.
+- A `prints_only` task isn't `exclusive`.
+
+Rules between inputs that JSON Schema can't express, such as "`overwrite` needs `topic` or `playlist`", go in
+`inputs.x-rules` as sentences. ActionHub shows them on the task's form.
+
+## Progress events
+
+ActionHub starts every run with two environment variables:
+
+| Variable | Meaning |
+|---|---|
+| `ACTIONHUB_RUN_ID` | The run's ID. The app uses it as its own run ID where it can, so its logs match. |
+| `ACTIONHUB_EVENTS_FILE` | The file to append progress events to. |
+
+When `ACTIONHUB_EVENTS_FILE` isn't set, the app writes no events. A run started by hand behaves as it always did.
+
+The app appends one JSON object per line. Every event has `schema_version`, `time`, `run_id` and `event`:
+
+| `event` | When | Also needs |
+|---|---|---|
+| `run.started` | The run starts | — |
+| `item.started` | Work on one item starts | `item.id`, `item.name` |
+| `item.finished` | One item ends | `item.id`, `item.name`, `item.status` |
+| `run.progress` | The count of finished items changes | `progress.done`, and `progress.total` when known |
+| `log` | Anything worth showing on the run's page | `message` |
+| `run.finished` | The run ends | `outcome` |
+
+An example run that makes one video:
+
+```json
+{"schema_version": "1", "time": "2026-12-17T06:00:01+05:30", "run_id": "ah-20261217-0600-3f2a", "event": "run.started"}
+{"schema_version": "1", "time": "2026-12-17T06:00:02+05:30", "run_id": "ah-20261217-0600-3f2a", "event": "item.started", "item": {"id": "trk-1a2b3c4d5e6f7a8b", "name": "Kailash at dawn"}}
+{"schema_version": "1", "time": "2026-12-17T06:41:17+05:30", "run_id": "ah-20261217-0600-3f2a", "event": "item.finished", "item": {"id": "trk-1a2b3c4d5e6f7a8b", "name": "Kailash at dawn", "status": "succeeded"}, "progress": {"done": 1, "total": 1}}
+{"schema_version": "1", "time": "2026-12-17T06:41:18+05:30", "run_id": "ah-20261217-0600-3f2a", "event": "run.finished", "outcome": "succeeded"}
+```
+
+Events are best effort. The **exit code decides** how a run ended, through the manifest's `invoke.exit_codes`. A run
+killed before `run.finished` still ends by its exit code.
+
+## Versions
+
+The contract version is the `schema_version` in every manifest and event.
+
+- **A compatible change keeps the version.** Examples: a new optional field, or a new `event` value ActionHub can
+  ignore.
+- **A breaking change makes the next version.** Examples: a field removed, renamed or made required. ActionHub keeps
+  accepting the previous version until every onboarded app has moved.
+
+Record every change in `contract/CHANGELOG.md`, then run the `actionhub-sync` skill to copy it to every repository.
+
+## Onboarding a repository
+
+Two personal skills in `~/.claude/skills/` do the work:
+
+| Skill | Run it | What it does |
+|---|---|---|
+| `actionhub-onboard` | In the repository to onboard | Declares the tasks' inputs, generates the manifest, adds progress events and contract tests, copies the contract, and adds the repository to `contract/repos.json` |
+| `actionhub-sync` | Anywhere | For every repository in `repos.json`: copies the official contract, regenerates the manifest, runs the contract tests, and reports what's out of date |
+
+Neither skill creates branches or commits.

@@ -1,0 +1,105 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/shiva-vashi/Project-ActionHub/contract/progress-event.schema.json",
+  "title": "ActionHub progress event",
+  "description": "One line of the events file a run writes when ActionHub starts it: the file named by the ACTIONHUB_EVENTS_FILE environment variable, one JSON object per line.",
+  "type": "object",
+  "required": ["schema_version", "time", "run_id", "event"],
+  "properties": {
+    "schema_version": {
+      "const": "1",
+      "description": "The version of the contract this event follows."
+    },
+    "time": {
+      "type": "string",
+      "format": "date-time",
+      "description": "When it happened, as ISO 8601 with the UTC offset."
+    },
+    "run_id": {
+      "type": "string",
+      "minLength": 1,
+      "description": "The ACTIONHUB_RUN_ID environment variable the run was started with."
+    },
+    "event": {
+      "enum": ["run.started", "run.progress", "item.started", "item.finished", "run.finished", "log"],
+      "description": "What happened."
+    },
+    "message": {
+      "type": "string",
+      "description": "A readable line for the run's page."
+    },
+    "level": {
+      "enum": ["debug", "info", "warning", "error"],
+      "default": "info",
+      "description": "How important the event is."
+    },
+    "item": {
+      "type": "object",
+      "description": "The item the event is about: item.started and item.finished.",
+      "required": ["id", "name"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Stays the same for the same item on every run."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "description": "What to show for the item, such as a topic title."
+        },
+        "status": {
+          "enum": ["succeeded", "failed", "skipped"],
+          "description": "How the item ended: item.finished only."
+        }
+      }
+    },
+    "progress": {
+      "type": "object",
+      "description": "How far the run is: run.progress, and optionally any other event.",
+      "required": ["done"],
+      "additionalProperties": false,
+      "properties": {
+        "done": {"type": "integer", "minimum": 0, "description": "Items finished so far."},
+        "total": {
+          "type": ["integer", "null"],
+          "minimum": 0,
+          "description": "Items in the run, or null while it isn't known."
+        }
+      }
+    },
+    "outcome": {
+      "enum": ["succeeded", "failed", "crashed", "busy", "cancelled", "invalid_input"],
+      "description": "How the run ended: run.finished only. The exit code still decides; see the manifest's exit_codes."
+    },
+    "error": {
+      "type": "object",
+      "description": "What went wrong, on a failed item or run.",
+      "required": ["message"],
+      "additionalProperties": false,
+      "properties": {
+        "code": {"type": "string", "description": "A stable error group, such as quota_exceeded."},
+        "message": {"type": "string", "description": "The error, for people."}
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {"properties": {"event": {"enum": ["item.started", "item.finished"]}}},
+      "then": {"required": ["item"]}
+    },
+    {
+      "if": {"properties": {"event": {"const": "item.finished"}}},
+      "then": {"properties": {"item": {"required": ["status"]}}}
+    },
+    {
+      "if": {"properties": {"event": {"const": "run.progress"}}},
+      "then": {"required": ["progress"]}
+    },
+    {
+      "if": {"properties": {"event": {"const": "run.finished"}}},
+      "then": {"required": ["outcome"]}
+    }
+  ]
+}

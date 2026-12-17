@@ -1,0 +1,185 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/shiva-vashi/Project-ActionHub/contract/task-manifest.schema.json",
+  "title": "ActionHub task manifest",
+  "description": "What one app's tasks are, what each one takes, and how ActionHub runs them through the app's command line. Each app commits it as task-manifest.json at its repository root.",
+  "type": "object",
+  "required": ["schema_version", "app", "invoke", "tasks"],
+  "additionalProperties": false,
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "description": "Optional: a path or URL to this schema, for editors."
+    },
+    "schema_version": {
+      "const": "1",
+      "description": "The version of the contract this manifest follows."
+    },
+    "app": {
+      "type": "object",
+      "description": "The app the tasks belong to.",
+      "required": ["name", "description"],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The app's name as ActionHub shows it, usually the repository folder name."
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1,
+          "description": "One sentence on what the app does."
+        },
+        "version": {
+          "type": "string",
+          "description": "The app's version, when it has one."
+        }
+      }
+    },
+    "invoke": {
+      "type": "object",
+      "description": "How ActionHub starts any task of the app.",
+      "required": ["command"],
+      "additionalProperties": false,
+      "properties": {
+        "command": {
+          "type": "array",
+          "items": {"type": "string", "minLength": 1},
+          "minItems": 1,
+          "description": "The program and its fixed arguments, run from the repository root. A task's argv is appended to it."
+        },
+        "cwd": {
+          "type": "string",
+          "default": ".",
+          "description": "The folder to run in, relative to the repository root."
+        },
+        "dry_run_args": {
+          "type": "array",
+          "items": {"type": "string", "minLength": 1},
+          "default": [],
+          "description": "Arguments appended for a dry run of a task whose supports_dry_run is true."
+        },
+        "exit_codes": {
+          "type": "object",
+          "description": "What each exit code means. A code not listed means failed.",
+          "required": ["0"],
+          "propertyNames": {"pattern": "^(0|[1-9][0-9]{0,2})$"},
+          "additionalProperties": {"$ref": "#/$defs/outcome"}
+        }
+      }
+    },
+    "tasks": {
+      "type": "array",
+      "minItems": 1,
+      "items": {"$ref": "#/$defs/task"},
+      "description": "Every task ActionHub can run, in the order the app lists them."
+    }
+  },
+  "$defs": {
+    "outcome": {
+      "enum": ["succeeded", "failed", "crashed", "busy", "cancelled", "invalid_input"],
+      "description": "How a run ended."
+    },
+    "task": {
+      "type": "object",
+      "required": ["name", "description", "argv", "inputs"],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]*$",
+          "description": "The task's name: lower case, digits and hyphens. Unique within the app."
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1,
+          "description": "What the task does, in one or two sentences."
+        },
+        "category": {
+          "type": "string",
+          "description": "A group to show the task under, such as publishing or maintenance."
+        },
+        "argv": {
+          "type": "array",
+          "items": {"type": "string"},
+          "description": "The arguments that select the task, appended to invoke.command. {name} is replaced by the required input name; {name?} by an optional input, and dropped when it isn't given; {inputs_json} by every given input as one JSON object."
+        },
+        "inputs": {"$ref": "#/$defs/inputs"},
+        "exclusive": {
+          "type": "boolean",
+          "default": false,
+          "description": "The task takes the app's run lock: ActionHub doesn't start another exclusive task of the app beside it."
+        },
+        "supports_dry_run": {
+          "type": "boolean",
+          "default": false,
+          "description": "The task honours invoke.dry_run_args and then changes nothing."
+        },
+        "prints_only": {
+          "type": "boolean",
+          "default": false,
+          "description": "The task only prints an answer to standard output and exits. It sends no progress events."
+        }
+      }
+    },
+    "inputs": {
+      "type": "object",
+      "description": "The task's inputs, as a JSON Schema object. An empty properties object means the task takes none.",
+      "required": ["type", "properties"],
+      "properties": {
+        "type": {"const": "object"},
+        "properties": {
+          "type": "object",
+          "additionalProperties": {"$ref": "#/$defs/input"}
+        },
+        "required": {
+          "type": "array",
+          "items": {"type": "string"},
+          "uniqueItems": true,
+          "description": "The inputs the task can't run without."
+        },
+        "x-rules": {
+          "type": "array",
+          "items": {"type": "string", "minLength": 1},
+          "description": "Rules between inputs that the schema doesn't express, in words, such as: overwrite needs topic or playlist."
+        }
+      }
+    },
+    "input": {
+      "type": "object",
+      "description": "One input: a JSON Schema property. Keywords such as enum, minimum, items and format are allowed.",
+      "required": ["type", "description"],
+      "properties": {
+        "type": {
+          "enum": ["string", "integer", "number", "boolean", "array"],
+          "description": "The input's type."
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1,
+          "description": "What the input means, for the form ActionHub shows."
+        },
+        "x-cli": {"$ref": "#/$defs/cli"}
+      }
+    },
+    "cli": {
+      "type": "object",
+      "description": "How the input goes on the command line, for an input not placed by argv.",
+      "required": ["flag"],
+      "additionalProperties": false,
+      "properties": {
+        "flag": {
+          "type": "string",
+          "pattern": "^--?[A-Za-z0-9][A-Za-z0-9-]*$",
+          "description": "The option that carries the input, such as --playlist."
+        },
+        "kind": {
+          "enum": ["value", "switch", "list"],
+          "default": "value",
+          "description": "value: the flag, then the value. switch: the flag alone when the input is true. list: the flag, then every item."
+        }
+      }
+    }
+  }
+}

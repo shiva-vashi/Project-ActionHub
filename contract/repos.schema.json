@@ -1,0 +1,54 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/shiva-vashi/Project-ActionHub/contract/repos.schema.json",
+  "title": "ActionHub onboarded repositories",
+  "description": "Every repository ActionHub reads tasks from: contract/repos.json in Project-ActionHub.",
+  "type": "object",
+  "required": ["schema_version", "repos"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {"const": "1"},
+    "repos": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name", "path", "manifest", "generate", "test", "onboarded"],
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The app's name: the manifest's app.name."
+          },
+          "path": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The repository's absolute path on this machine, with forward slashes."
+          },
+          "manifest": {
+            "type": "string",
+            "default": "task-manifest.json",
+            "description": "The manifest's path, relative to the repository root."
+          },
+          "generate": {
+            "type": "array",
+            "items": {"type": "string", "minLength": 1},
+            "minItems": 1,
+            "description": "The command that rewrites the manifest from the app's task registry, run from the repository root."
+          },
+          "test": {
+            "type": "array",
+            "items": {"type": "string", "minLength": 1},
+            "minItems": 1,
+            "description": "The command that runs the app's contract tests, run from the repository root."
+          },
+          "onboarded": {
+            "type": "string",
+            "format": "date",
+            "description": "When the repository was onboarded, as YYYY-MM-DD."
+          }
+        }
+      }
+    }
+  }
+}
