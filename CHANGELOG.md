@@ -76,6 +76,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Fixed
 
+- Runs started by the VS Code **Worker** launch configuration failed as abandoned ("exited with code 0 without
+  recording a result"): the debugger started each run's process through debugpy, where it couldn't import the app.
+  The configuration no longer debugs the runs' processes ([Running the app](docs/operations/running.md#scripts)).
+
 - A click anywhere on a repository's or a task's card in the web UI opens it; before, only the card's title was a
   link, so clicking the rest of a task card never reached its form ([Running the app](docs/operations/running.md#web-ui)).
 - A repository task run's progress log keeps the events file's order: a warning about a skipped events line now sits

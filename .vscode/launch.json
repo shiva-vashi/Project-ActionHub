@@ -39,7 +39,7 @@
       },
       "console": "integratedTerminal",
       "justMyCode": true,
-      "subProcess": true
+      "subProcess": false
     },
     {
       "name": "Console command",

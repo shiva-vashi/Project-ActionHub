@@ -149,7 +149,10 @@ since they share the lock slots.
 
 In VS Code, the **Web** launch configuration and the **Start web** task start the web UI alone. To get a worker too,
 use the **Web + Worker** launch configuration (both under the debugger; stopping one stops both) or the
-**Start web + worker** task (both side by side in the terminal).
+**Start web + worker** task (both side by side in the terminal). The debugger stays out of the runs' own processes
+(`"subProcess": false`): started through debugpy, a run's process can't import the app and exits without running. To
+debug a run's code, use the **Console command** configuration with `run TASK ... --now` or `run-repo REPO TASK ... --now`,
+which runs it in that process.
 
 `register-scheduled-task.ps1` registers a Task Scheduler job in the `\project-action-hub\` folder that runs as you while
 you're logged on. Add `-WhatIf` to see the job without registering it, and `-Force` to replace one.
