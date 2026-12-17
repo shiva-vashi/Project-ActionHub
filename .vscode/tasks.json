@@ -1,0 +1,128 @@
+{
+  "version": "2.0.0",
+  "options": {
+    "cwd": "${workspaceFolder}"
+  },
+  "presentation": {
+    "panel": "dedicated",
+    "clear": true
+  },
+  "tasks": [
+    {
+      "label": "Sync environment",
+      "detail": "uv sync: install the runtime packages and the dev group into .venv",
+      "type": "shell",
+      "command": "uv sync",
+      "problemMatcher": []
+    },
+    {
+      "label": "Lint",
+      "detail": "uv run ruff check .",
+      "type": "shell",
+      "command": "uv run ruff check .",
+      "problemMatcher": []
+    },
+    {
+      "label": "Format",
+      "detail": "uv run ruff format . (writes)",
+      "type": "shell",
+      "command": "uv run ruff format .",
+      "problemMatcher": []
+    },
+    {
+      "label": "Format check",
+      "detail": "uv run ruff format --check .",
+      "type": "shell",
+      "command": "uv run ruff format --check .",
+      "problemMatcher": []
+    },
+    {
+      "label": "Type check",
+      "detail": "uv run python -m mypy (strict)",
+      "type": "shell",
+      "command": "uv run python -m mypy",
+      "problemMatcher": []
+    },
+    {
+      "label": "Tests",
+      "detail": "uv run python -m pytest",
+      "type": "shell",
+      "command": "uv run python -m pytest",
+      "group": {
+        "kind": "test",
+        "isDefault": true
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "Tests with coverage",
+      "detail": "uv run python -m pytest --cov --cov-report=term-missing (fails under 80%)",
+      "type": "shell",
+      "command": "uv run python -m pytest --cov --cov-report=term-missing",
+      "group": "test",
+      "problemMatcher": []
+    },
+    {
+      "label": "Unit tests",
+      "detail": "uv run python -m pytest tests/unit",
+      "type": "shell",
+      "command": "uv run python -m pytest tests/unit",
+      "group": "test",
+      "problemMatcher": []
+    },
+    {
+      "label": "Pre-commit (all files)",
+      "detail": "uv run python -m pre_commit run --all-files",
+      "type": "shell",
+      "command": "uv run python -m pre_commit run --all-files",
+      "problemMatcher": []
+    },
+    {
+      "label": "Check everything",
+      "detail": "What CI runs: lint, format check, type check, tests with coverage",
+      "dependsOrder": "sequence",
+      "dependsOn": ["Lint", "Format check", "Type check", "Tests with coverage"],
+      "group": "build",
+      "problemMatcher": []
+    },
+    {
+      "label": "Start API",
+      "detail": "uv run python -m project_action_hub api (APP_ENV=dev)",
+      "type": "shell",
+      "command": "uv run --no-sync python -m project_action_hub api",
+      "options": {
+        "env": {
+          "APP_ENV": "dev"
+        }
+      },
+      "isBackground": true,
+      "problemMatcher": []
+    },
+    {
+      "label": "Start web",
+      "detail": "uv run python -m project_action_hub web (APP_ENV=dev)",
+      "type": "shell",
+      "command": "uv run --no-sync python -m project_action_hub web",
+      "options": {
+        "env": {
+          "APP_ENV": "dev"
+        }
+      },
+      "isBackground": true,
+      "problemMatcher": []
+    },
+    {
+      "label": "Start worker",
+      "detail": "uv run python -m project_action_hub worker (APP_ENV=dev)",
+      "type": "shell",
+      "command": "uv run --no-sync python -m project_action_hub worker",
+      "options": {
+        "env": {
+          "APP_ENV": "dev"
+        }
+      },
+      "isBackground": true,
+      "problemMatcher": []
+    }
+  ]
+}
