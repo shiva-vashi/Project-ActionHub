@@ -1,0 +1,20 @@
+name: CodeQL
+
+on:
+  push:
+    branches: [main, stage]
+  pull_request:
+    branches: [main, stage]
+  schedule:
+    - cron: "0 5 * * 1"
+
+permissions:
+  contents: read
+
+jobs:
+  codeql:
+    permissions:
+      contents: read
+      actions: read
+      security-events: write
+    uses: shiva-vashi/shared-workflows/.github/workflows/codeql.yml@v1

@@ -1,0 +1,33 @@
+# Paths the template sync never changes: they belong to the project. Read by .github/workflows/template-sync.yml.
+# One git pathspec per line (passed to `git reset --`): a folder name covers everything in it, and `*` also matches
+# `/`, so `src/*/ops/*` is every file under the package's ops/. Add the project's own paths below.
+# Changes to this file are never synced: the project keeps its own copy.
+
+# The project's description, history, licence and owners
+README.md
+CHANGELOG.md
+LICENSE
+.github/CODEOWNERS
+.github/template.json
+
+# Dependencies: port tooling changes by hand from the template's CHANGELOG
+pyproject.toml
+uv.lock
+
+# The project's settings
+configs/config.*.json
+configs/scopes
+configs/secrets.template.json
+
+# The project's features and wiring
+src/*/bootstrap.py
+src/*/tasks.py
+src/*/ops/*
+src/*/services/*
+src/*/utilities/*
+src/*/resources/*
+tests/unit/ops
+tests/unit/test_tasks.py
+iac
+
+# The project's own paths

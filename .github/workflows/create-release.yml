@@ -1,0 +1,56 @@
+name: Create Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version without the leading v (e.g. 1.0.0 or 1.1.0-rc.1)"
+        required: true
+        type: string
+      target_branch:
+        description: "Branch to tag (stable releases only from main)"
+        required: true
+        type: choice
+        options: [main, stage]
+        default: main
+      title:
+        description: "Release title (defaults to v<version>)"
+        required: false
+        type: string
+      notes:
+        description: "Extra notes above the changelog section"
+        required: false
+        type: string
+      generate_notes:
+        description: "Append GitHub's generated notes"
+        required: false
+        type: boolean
+        default: true
+      draft:
+        description: "Create as a draft"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    permissions:
+      contents: write
+      checks: write
+      pull-requests: write
+    uses: shiva-vashi/shared-workflows/.github/workflows/create-release.yml@v1
+    with:
+      version: ${{ inputs.version }}
+      target_branch: ${{ inputs.target_branch }}
+      title: ${{ inputs.title }}
+      notes: ${{ inputs.notes }}
+      generate_notes: ${{ inputs.generate_notes }}
+      draft: ${{ inputs.draft }}
+      python_version: "3.14"   # match the Build and Test caller

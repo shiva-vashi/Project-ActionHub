@@ -1,0 +1,42 @@
+{% extends "base.html" %}
+{% block title %}{{ run.task }} {{ run.run_id }} · {{ app_name }}{% endblock %}
+{% block content %}
+<h2>{{ run.task }} <span class="status {{ run.status }}">{{ run.status }}</span></h2>
+<table>
+  <tr><th>Run</th><td>{{ run.run_id }}</td></tr>
+  <tr><th>Tracking</th><td>{{ run.tracking_id }}</td></tr>
+  {% if run.scope %}<tr><th>Scope</th><td>{{ run.scope }}</td></tr>{% endif %}
+  <tr><th>Priority</th><td>{{ run.priority }}</td></tr>
+  <tr><th>Attempt</th><td>{{ run.attempt }}/{{ run.max_attempts }}{% if run.dry_run %} (dry run){% endif %}</td></tr>
+  <tr><th>Source</th><td>{{ run.source }}</td></tr>
+  <tr><th>Created</th><td>{{ run.created_at }}</td></tr>
+  <tr><th>Started</th><td>{{ run.started_at or "" }}</td></tr>
+  <tr><th>Finished</th><td>{{ run.finished_at or "" }}</td></tr>
+  {% if run.error_code %}<tr><th>Error</th><td>[{{ run.error_code }}] {{ run.error_message }}</td></tr>{% endif %}
+</table>
+<h3>Inputs</h3>
+<pre>{{ params }}</pre>
+{% if result %}<h3>Result</h3><pre>{{ result }}</pre>{% endif %}
+<h3>Steps</h3>
+<table>
+  <tr><th>#</th><th>Step</th><th>Status</th><th>Attempt</th><th>Duration</th><th>Error</th></tr>
+  {% for step in steps %}
+  <tr>
+    <td>{{ step.seq }}</td><td>{{ step.name }}</td><td class="status {{ step.status }}">{{ step.status }}</td>
+    <td>{{ step.attempt }}</td><td>{% if step.duration_ms is not none %}{{ step.duration_ms }} ms{% endif %}</td>
+    <td>{% if step.error_code %}[{{ step.error_code }}] {{ step.error_message }}{% endif %}</td>
+  </tr>
+  {% else %}
+  <tr><td colspan="6">No steps yet</td></tr>
+  {% endfor %}
+</table>
+{% if not run.finished %}
+<form class="inline" method="post" action="/runs/{{ run.run_id }}/cancel"><button type="submit">Cancel</button></form>
+{% endif %}
+{% if run.status == "queued" %}
+<form class="inline" method="post" action="/runs/{{ run.run_id }}/priority">
+  <input name="priority" type="number" value="{{ run.priority }}" aria-label="Priority">
+  <button type="submit">Set priority</button>
+</form>
+{% endif %}
+{% endblock %}

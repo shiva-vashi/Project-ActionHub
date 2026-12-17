@@ -1,0 +1,13 @@
+name: Version Bump
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, reopened, synchronize, edited]
+
+permissions:
+  contents: read
+
+jobs:
+  version-bump:
+    uses: shiva-vashi/shared-workflows/.github/workflows/version-bump.yml@v1

@@ -1,0 +1,15 @@
+name: Dependabot Auto-Merge
+
+on:
+  pull_request:
+    branches: [stage]
+
+permissions:
+  contents: read
+
+jobs:
+  auto-merge:
+    permissions:
+      contents: write
+      pull-requests: write
+    uses: shiva-vashi/shared-workflows/.github/workflows/dependabot-auto-merge.yml@v1

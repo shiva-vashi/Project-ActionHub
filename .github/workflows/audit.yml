@@ -1,0 +1,17 @@
+name: Dependency audit
+
+on:
+  pull_request:
+    paths: [pyproject.toml, uv.lock]
+  schedule:
+    - cron: "0 6 * * 1"   # Mondays 06:00 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    uses: shiva-vashi/shared-workflows/.github/workflows/audit.yml@v1
+    with:
+      python_version: "3.14"

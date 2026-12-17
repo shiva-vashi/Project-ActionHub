@@ -1,0 +1,337 @@
+"""Tests for the console interface, through console.main() as the app-template script calls it."""
+
+import json
+from pathlib import Path
+
+import pytest
+
+from app_template import tasks
+from app_template.core.tasking import EXIT_BUSY, EXIT_CANCELLED, EXIT_FAILED, EXIT_OK, RunRecord, RunStatus
+from app_template.interfaces import console
+from app_template.interfaces.console.cli import exit_code_of, parse_params
+from helpers.app import clear_app_environment, make_config_dir
+from helpers.engine import build_registry
+
+
+@pytest.fixture
+def config_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    clear_app_environment(monkeypatch)
+    return make_config_dir(tmp_path)
+
+
+def cli(config_dir: Path, *args: str) -> int:
+    return console.main(["--config-dir", str(config_dir), *args])
+
+
+def runs_json(config_dir: Path, capsys: pytest.CaptureFixture[str], *args: str) -> list[dict[str, object]]:
+    capsys.readouterr()
+    assert cli(config_dir, *args, "--json") == EXIT_OK
+    loaded = json.loads(capsys.readouterr().out)
+    assert isinstance(loaded, list)
+    return loaded
+
+
+def queued_id(config_dir: Path, capsys: pytest.CaptureFixture[str], *args: str) -> str:
+    capsys.readouterr()
+    assert cli(config_dir, "run", "word-count", *args) == EXIT_OK
+    return capsys.readouterr().out.split()[1]
+
+
+def test_help_and_no_command_exit_cleanly(capsys: pytest.CaptureFixture[str]) -> None:
+    # Act
+    help_code = console.main(["--help"])
+    out = capsys.readouterr().out
+
+    # Assert
+    assert help_code == EXIT_OK
+    assert "worker" in out
+    assert "run-claimed" not in out  # hidden
+    assert console.main([]) != EXIT_OK
+
+
+def test_tasks_lists_inputs_and_flags(config_dir: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    # Act
+    code = cli(config_dir, "tasks")
+
+    # Assert
+    out = capsys.readouterr().out
+    assert code == EXIT_OK
+    assert "word-count" in out
+    assert "inputs: pattern; dry-run" in out
+
+
+def test_run_queues_and_prints_the_run_id(config_dir: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    # Act
+    run_id = queued_id(config_dir, capsys, "-p", "pattern=a.txt", "--priority", "4")
+
+    # Assert
+    queued = runs_json(config_dir, capsys, "queue")
+    assert [(r["run_id"], r["priority"], r["params"]) for r in queued] == [(run_id, 4, {"pattern": "a.txt"})]
+    assert queued[0]["source"] == "console"
+
+
+def test_run_now_runs_here_and_exits_with_the_run_s_code(config_dir: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    # Act
+    code = cli(config_dir, "run", "word-count", "--now", "--params", '{"pattern": "*.txt"}')
+
+    # Assert
+    out = capsys.readouterr().out
+    assert code == EXIT_OK
+    assert "SUCCEEDED" in out
+    assert 'result: {"files": 2, "words": 5}' in out
+
+
+def test_run_now_with_slots_busy_stays_queued(
+    config_dir: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Arrange
+    monkeypatch.setattr(tasks, "run_here", lambda _app, _run_id: EXIT_BUSY)
+
+    # Act
+    code = cli(config_dir, "run", "word-count", "--now")
+
+    # Assert
+    assert code == EXIT_BUSY
+    assert "stays queued for a worker" in capsys.readouterr().out
+
+
+def test_run_wait_timeout_without_worker_is_busy(config_dir: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    # Act
+    code = cli(config_dir, "run", "word-count", "--wait", "--timeout", "0.1")
+
+    # Assert
+    assert code == EXIT_BUSY
+    assert "still queued after 0.1 s" in capsys.readouterr().out
+
+
+def test_run_wait_finished_run_prints_its_result(
+    config_dir: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Arrange: stand in for a worker by running it here while "waiting"
+    def wait_for(app: tasks.App, run_id: str, *, timeout: float | None = None) -> RunRecord:
+        tasks.run_here(app, run_id)
+        return app.queue.get(run_id)
+
+    monkeypatch.setattr(tasks, "wait_for", wait_for)
+
+    # Act
+    code = cli(config_dir, "run", "word-count", "--wait")
+
+    # Assert
+    assert code == EXIT_OK
+    assert "result:" in capsys.readouterr().out
+
+
+def test_run_now_and_wait_together_is_a_usage_error(config_dir: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    # Act
+    code = cli(config_dir, "run", "word-count", "--now", "--wait")
+
+    # Assert
+    assert code == 2  # click's usage error
+    assert "choose --now or --wait" in capsys.readouterr().err
+
+
+def test_run_invalid_inputs_print_one_error_line(config_dir: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    # Act
+    code = cli(config_dir, "run", "word-count", "-p", "unknown=1")
+
+    # Assert
+    assert code == EXIT_FAILED
+    assert capsys.readouterr().err.startswith("Error: Invalid inputs for word-count: unknown:")
+
+
+def test_run_each_scope_queues_one_run_per_scope(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Arrange
+    clear_app_environment(monkeypatch)
+    folder = make_config_dir(tmp_path)
+    for scope in ("alpha", "beta"):
+        (folder / "scopes" / f"{scope}.json").parent.mkdir(exist_ok=True)
+        (folder / "scopes" / f"{scope}.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(tasks, "REGISTRY", build_registry())
+
+    # Act
+    code = cli(folder, "run", "per-scope", "--scope", "alpha", "--scope", "beta")
+
+    # Assert
+    assert code == EXIT_OK
+    assert [r["scope"] for r in runs_json(folder, capsys, "queue")] == ["alpha", "beta"]
+
+
+@pytest.mark.parametrize(
+    ("params_json", "pairs", "expected"),
+    [
+        (
+            None,
+            ["n=3", "name=plain", "flag=true", "items=[1,2]"],
+            {"n": 3, "name": "plain", "flag": True, "items": [1, 2]},
+        ),
+        ('{"a": 1, "b": 2}', ["b=9"], {"a": 1, "b": 9}),
+    ],
+)
+def test_parse_params_json_then_pairs(params_json: str | None, pairs: list[str], expected: dict[str, object]) -> None:
+    assert parse_params(params_json, pairs) == expected
+
+
+@pytest.mark.parametrize(
+    ("params_json", "pairs", "message"),
+    [("{bad", [], "not JSON"), ("[1]", [], "must be a JSON object"), (None, ["novalue"], "isn't key=value")],
+)
+def test_parse_params_bad_input_is_a_usage_error(params_json: str | None, pairs: list[str], message: str) -> None:
+    import typer  # noqa: PLC0415
+
+    with pytest.raises(typer.BadParameter, match=message):
+        parse_params(params_json, pairs)
+
+
+def test_show_prints_details_and_steps(config_dir: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    # Arrange
+    cli(config_dir, "run", "word-count", "--now")
+    run_id = capsys.readouterr().out.split("Queued ")[1].split()[0]
+
+    # Act
+    text_code = cli(config_dir, "show", run_id)
+    text = capsys.readouterr().out
+    cli(config_dir, "show", run_id, "--json")
+    shown = json.loads(capsys.readouterr().out)
+
+    # Assert
+    assert text_code == EXIT_OK
+    assert "step 1 find succeeded" in text
+    assert "tracking" in text
+    assert [s["name"] for s in shown["steps"]] == ["find", "count", "write"]
+
+
+def test_runs_lists_history_with_filters(config_dir: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    # Arrange
+    first = queued_id(config_dir, capsys)
+    queued_id(config_dir, capsys)
+    cli(config_dir, "cancel", first)
+
+    # Act
+    cancelled = runs_json(config_dir, capsys, "runs", "--status", "cancelled")
+    capsys.readouterr()
+    cli(config_dir, "runs", "--task", "nothing")
+
+    # Assert
+    assert [r["run_id"] for r in cancelled] == [first]
+    assert capsys.readouterr().out.strip() == "No runs"
+
+
+def test_cancel_running_run_reports_the_request(config_dir: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    # Arrange
+    run_id = queued_id(config_dir, capsys)
+    app = tasks.open_app(config_dir=config_dir, environ={}, configure_logs=False)
+    app.engine.store.claim(run_id, worker_id="w", host="h")
+
+    # Act
+    code = cli(config_dir, "cancel", run_id)
+
+    # Assert
+    assert code == EXIT_OK
+    assert "asked to cancel" in capsys.readouterr().out
+
+
+def test_priority_changes_a_queued_run(config_dir: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    # Arrange
+    run_id = queued_id(config_dir, capsys)
+
+    # Act
+    code = cli(config_dir, "priority", run_id, "7")
+
+    # Assert
+    assert code == EXIT_OK
+    assert "priority=7" in capsys.readouterr().out
+
+
+def test_unknown_run_is_an_error(config_dir: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    assert cli(config_dir, "show", "run-missing") == EXIT_FAILED
+    assert "No run 'run-missing'" in capsys.readouterr().err
+
+
+def test_config_show_lists_values_and_sources(config_dir: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    # Act
+    code = cli(config_dir, "config", "show")
+
+    # Assert
+    out = capsys.readouterr().out
+    assert code == EXIT_OK
+    assert out.startswith("environment: dev")
+    assert "server.api_token = ***  (configs/config.json)" in out
+
+
+def test_bad_environment_or_tracking_id_is_refused(config_dir: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    # Act
+    bad_env = console.main(["--env", "qa", "--config-dir", str(config_dir), "queue"])
+    bad_id = console.main(["--tracking-id", "has space", "queue"])
+
+    # Assert
+    assert bad_env == EXIT_FAILED
+    assert bad_id == 2
+    assert "--tracking-id" in capsys.readouterr().err
+
+
+def test_db_backup_writes_a_copy(config_dir: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    # Act
+    code = cli(config_dir, "db", "backup", str(tmp_path / "backup.db"))
+
+    # Assert
+    assert code == EXIT_OK
+    assert (tmp_path / "backup.db").is_file()
+    assert "Backed up to" in capsys.readouterr().out
+
+
+def test_worker_stops_on_ctrl_c(
+    config_dir: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Arrange
+    def interrupted(*args: object, **kwargs: object) -> None:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(tasks, "run_worker", interrupted)
+    monkeypatch.setattr("signal.signal", lambda *_: None)
+
+    # Act
+    code = cli(config_dir, "worker")
+
+    # Assert
+    assert code == EXIT_OK
+    assert "Worker stopped" in capsys.readouterr().out
+
+
+def test_run_claimed_returns_the_run_s_exit_code(config_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Arrange
+    monkeypatch.setattr(tasks, "run_claimed", lambda _run_id: EXIT_CANCELLED)
+
+    # Act / Assert
+    assert cli(config_dir, "run-claimed", "run-1") == EXIT_CANCELLED
+
+
+def test_aborted_command_exits_failed(config_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import typer  # noqa: PLC0415
+
+    def abort(*args: object, **kwargs: object) -> None:
+        raise typer.Abort
+
+    monkeypatch.setattr(tasks, "read_config", abort)
+    assert cli(config_dir, "config", "show") == EXIT_FAILED
+
+
+@pytest.mark.parametrize(
+    ("status", "code"),
+    [
+        (RunStatus.SUCCEEDED, EXIT_OK),
+        (RunStatus.FAILED, EXIT_FAILED),
+        (RunStatus.CANCELLED, EXIT_CANCELLED),
+        (RunStatus.RUNNING, EXIT_BUSY),
+    ],
+)
+def test_exit_code_of_maps_status(status: RunStatus, code: int, tmp_path: Path) -> None:
+    from dataclasses import replace  # noqa: PLC0415
+
+    from helpers.app import make_app  # noqa: PLC0415
+    from helpers.engine import submit  # noqa: PLC0415
+
+    record = submit(make_app(tmp_path).engine, "word-count")
+    assert exit_code_of(replace(record, status=status)) == code

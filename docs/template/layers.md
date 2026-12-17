@@ -1,0 +1,43 @@
+---
+title: Layers
+last_updated: 2026-12-12
+---
+
+# Layers
+
+[Docs](../INDEX.md) › Template › Layers
+
+The package `src/app_template/` is split into layers. A module may import its own layer or any layer **below** it,
+never one above.
+
+| # | Layer | Holds | May import |
+|---|---|---|---|
+| 1 | `__main__.py`, `main.py` | the entry point: picks the interface from the first argument | everything below |
+| 2 | `interfaces/` | `console/`, `api/`, `web/` and what they share (`http.py`, `server_cli.py`): parse, call `tasks`, show | `tasks` and below |
+| 3 | `tasks.py` | the task registry, the task declarations and the calls interfaces make (`open_app`, `run_here`, …) | `bootstrap` and below |
+| 4 | `bootstrap.py` | builds services from config (the composition root) | `ops` and below |
+| 5 | `ops/<feature>/` | the work: tracked steps, input models, protocols for what it needs, feature migrations | `services` and below |
+| 6 | `services/` | talks to the outside world: files, HTTP, databases | `utilities`, `core` |
+| 7 | `utilities/` | small pure helpers with no state or I/O | `core` |
+| 8 | `core/` | config, logging, the database, the task engine, the clock, exceptions | `core` only |
+
+`resources/` holds data files the package reads (`importlib.resources`); it has no code. The package root
+(`app_template/__init__.py`) may be imported by anything and imports nothing from the project.
+
+## Independence
+
+`interfaces.console`, `interfaces.api` and `interfaces.web` never import each other, so any one can be removed or
+replaced alone. Code two of them share lives directly under `interfaces/`.
+
+## How it's enforced
+
+`tests/unit/test_layers.py` runs with the other tests (and so in CI). It parses every module under
+`src/app_template/` with the standard library's `ast` and fails, naming the file and line, when:
+
+- an import points up a layer, or between two independent interfaces;
+- a top-level module or package belongs to no layer (add it to `LAYERS`);
+- an import is relative.
+
+The rules are data in `tests/helpers/layers.py`: `LAYERS` (highest first) and `INDEPENDENT`. A new top-level layer
+or a new interface is added there. Run the test alone with
+`uv run python -m pytest tests/unit/test_layers.py`.

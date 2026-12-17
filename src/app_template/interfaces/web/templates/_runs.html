@@ -1,0 +1,16 @@
+<table>
+  <tr><th>Run</th><th>Task</th><th>Status</th><th>Priority</th><th>Attempt</th><th>Created</th><th>Error</th></tr>
+  {% for run in runs %}
+  <tr>
+    <td><a href="/runs/{{ run.run_id }}">{{ run.run_id }}</a></td>
+    <td>{{ run.task }}{% if run.scope %} ({{ run.scope }}){% endif %}</td>
+    <td class="status {{ run.status }}">{{ run.status }}</td>
+    <td>{{ run.priority }}</td>
+    <td>{{ run.attempt }}/{{ run.max_attempts }}</td>
+    <td>{{ run.created_at }}</td>
+    <td>{% if run.error_code %}[{{ run.error_code }}] {{ run.error_message }}{% endif %}</td>
+  </tr>
+  {% else %}
+  <tr><td colspan="7">None</td></tr>
+  {% endfor %}
+</table>

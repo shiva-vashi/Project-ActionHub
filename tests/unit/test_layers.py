@@ -1,0 +1,168 @@
+"""Tests for the layer rules: the real package follows them, and the checker catches each kind of violation."""
+
+from pathlib import Path
+
+from helpers.layers import check
+
+SRC = Path(__file__).resolve().parents[2] / "src"
+
+
+def write(root: Path, files: dict[str, str]) -> Path:
+    """Create `files` (path under root → source) and return root, to use as a src folder."""
+    for relative, source in files.items():
+        path = root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(source, encoding="utf-8")
+    return root
+
+
+def package(root: Path, **sources: str) -> Path:
+    """A minimal app_template package under root, with one module per layer plus `sources` (dotted name → code)."""
+    files = {
+        "app_template/__init__.py": "",
+        "app_template/core/__init__.py": "",
+        "app_template/ops/__init__.py": "",
+        "app_template/interfaces/__init__.py": "",
+        "app_template/interfaces/api/__init__.py": "",
+        "app_template/interfaces/console/__init__.py": "",
+    }
+    for dotted, code in sources.items():
+        files["app_template/" + dotted.replace(".", "/") + ".py"] = code
+    return write(root, files)
+
+
+def test_check_template_package_follows_every_rule() -> None:
+    # Act
+    violations = check(SRC)
+
+    # Assert
+    assert violations == [], "\n".join(str(v) for v in violations)
+
+
+def test_check_lower_layer_imports_higher_reports_upward_import(tmp_path: Path) -> None:
+    # Arrange
+    src = package(tmp_path, **{"core.config": "import app_template.ops\n"})
+
+    # Act
+    violations = check(src)
+
+    # Assert
+    assert [(v.importer, v.imported, v.line) for v in violations] == [
+        ("app_template.core.config", "app_template.ops", 1)
+    ]
+    assert "core may not import ops" in violations[0].reason
+
+
+def test_check_higher_layer_imports_lower_allows_it(tmp_path: Path) -> None:
+    # Arrange
+    src = package(tmp_path, **{"ops.feature": "from app_template.core import config\n"})
+
+    # Act
+    violations = check(src)
+
+    # Assert
+    assert violations == []
+
+
+def test_check_same_layer_import_allows_it(tmp_path: Path) -> None:
+    # Arrange
+    src = package(tmp_path, **{"ops.a": "", "ops.b": "from app_template.ops import a\n"})
+
+    # Act
+    violations = check(src)
+
+    # Assert
+    assert violations == []
+
+
+def test_check_from_package_import_submodule_resolves_to_its_layer(tmp_path: Path) -> None:
+    # Arrange
+    src = package(tmp_path, **{"core.x": "from app_template import ops\n"})
+
+    # Act
+    violations = check(src)
+
+    # Assert
+    assert [v.imported for v in violations] == ["app_template.ops"]
+
+
+def test_check_import_package_root_allows_it(tmp_path: Path) -> None:
+    # Arrange
+    src = package(tmp_path, **{"core.x": "from app_template import __version__\n"})
+
+    # Act
+    violations = check(src)
+
+    # Assert
+    assert violations == []
+
+
+def test_check_sibling_interfaces_import_each_other_reports_independence(tmp_path: Path) -> None:
+    # Arrange
+    src = package(tmp_path, **{"interfaces.console.app": "import app_template.interfaces.api\n"})
+
+    # Act
+    violations = check(src)
+
+    # Assert
+    assert len(violations) == 1
+    assert "interfaces.console and interfaces.api must stay independent" in violations[0].reason
+
+
+def test_check_module_outside_every_layer_reports_missing_layer(tmp_path: Path) -> None:
+    # Arrange
+    src = package(tmp_path, **{"helpers": ""})
+
+    # Act
+    violations = check(src)
+
+    # Assert
+    assert [(v.importer, v.reason) for v in violations] == [
+        ("app_template.helpers", "is in no layer: add it to LAYERS")
+    ]
+
+
+def test_check_import_of_module_outside_every_layer_reports_it(tmp_path: Path) -> None:
+    # Arrange
+    src = package(tmp_path, **{"core.x": "import app_template.resources.data\n"})
+
+    # Act
+    violations = check(src)
+
+    # Assert
+    assert [v.reason for v in violations] == ["imports a module that is in no layer"]
+
+
+def test_check_relative_import_reports_it(tmp_path: Path) -> None:
+    # Arrange
+    src = package(tmp_path, **{"ops.b": "from .a import thing\n"})
+
+    # Act
+    violations = check(src)
+
+    # Assert
+    assert [(v.imported, v.reason) for v in violations] == [(".a", "relative import: import it absolutely")]
+
+
+def test_check_package_root_imports_project_module_reports_it(tmp_path: Path) -> None:
+    # Arrange
+    src = write(
+        tmp_path, {"app_template/__init__.py": "import app_template.core\n", "app_template/core/__init__.py": ""}
+    )
+
+    # Act
+    violations = check(src)
+
+    # Assert
+    assert [v.reason for v in violations] == ["the package root may not import project modules"]
+
+
+def test_check_third_party_and_stdlib_imports_are_ignored(tmp_path: Path) -> None:
+    # Arrange
+    src = package(tmp_path, **{"core.x": "import json\nfrom pathlib import Path\nimport pydantic\n"})
+
+    # Act
+    violations = check(src)
+
+    # Assert
+    assert violations == []

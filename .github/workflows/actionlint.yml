@@ -1,0 +1,14 @@
+name: Workflow Lint
+
+on:
+  push:
+    paths: [".github/workflows/**"]
+  pull_request:
+    paths: [".github/workflows/**"]
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    uses: shiva-vashi/shared-workflows/.github/workflows/actionlint.yml@v1

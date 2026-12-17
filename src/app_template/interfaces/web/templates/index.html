@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% block head %}<meta http-equiv="refresh" content="10">{% endblock %}
+{% block content %}
+<h2>Running</h2>
+{% with runs = running %}{% include "_runs.html" %}{% endwith %}
+<h2>Queued</h2>
+{% with runs = queued %}{% include "_runs.html" %}{% endwith %}
+<h2>Recent</h2>
+{% with runs = recent %}{% include "_runs.html" %}{% endwith %}
+<h2>Queue a run</h2>
+<form method="post" action="/runs">
+  <label for="task">Task</label>
+  <select id="task" name="task">
+    {% for spec in tasks %}<option value="{{ spec.name }}">{{ spec.name }}: {{ spec.help }}</option>{% endfor %}
+  </select>
+  <label for="params">Inputs (JSON)</label>
+  <textarea id="params" name="params" rows="3">{}</textarea>
+  <label for="scope">Scope</label>
+  <input id="scope" name="scope">
+  <label for="priority">Priority</label>
+  <input id="priority" name="priority" type="number">
+  <label><input type="checkbox" name="dry_run" value="true"> Dry run</label>
+  <p><button type="submit">Queue</button></p>
+</form>
+{% endblock %}

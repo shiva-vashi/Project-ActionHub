@@ -1,0 +1,13 @@
+name: Enforce Branch Rule
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, reopened, synchronize, edited]
+
+permissions:
+  contents: read
+
+jobs:
+  branch-rule:
+    uses: shiva-vashi/shared-workflows/.github/workflows/enforce-branch-rule.yml@v1

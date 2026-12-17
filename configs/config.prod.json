@@ -1,0 +1,6 @@
+{
+  "logging": {
+    "console_format": "json",
+    "retention_days": 30
+  }
+}

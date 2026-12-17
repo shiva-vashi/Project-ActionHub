@@ -1,0 +1,2 @@
+# Who reviews what. scripts/init_project.py replaces the placeholder owner when a project is created.
+* @OWNER

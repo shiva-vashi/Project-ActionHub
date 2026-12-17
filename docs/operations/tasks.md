@@ -1,0 +1,132 @@
+---
+title: Tasks
+last_updated: 2026-12-12
+---
+
+# Tasks
+
+[Docs](../INDEX.md) › Operations › Tasks
+
+Work runs as **task runs**. A caller queues a run; a **worker** (the dispatcher, `src/app_template/core/tasking/`)
+starts it in its own process when a lock slot is free, watches it, and records how it ended. Runs and their steps are
+kept in SQLite (`<metadata_dir>/app.db`), so the queue and the history survive restarts.
+
+## Run statuses
+
+| Status | Meaning |
+|---|---|
+| `queued` | waiting for a slot (or for its retry time, `not_before`) |
+| `running` | claimed by a worker; its process is executing it |
+| `succeeded` | the task returned; its return value is the run's `result` |
+| `failed` | the task raised a non-retryable error, ran out of attempts, timed out on its last attempt, or was abandoned |
+| `cancelled` | cancelled while queued, stopped at a step after a cancel, or terminated after the cancel grace period |
+
+`error_code` on a finished run uses the codes in [Logging](logging.md#error-codes), plus `cancelled` and
+`abandoned`.
+
+## Order and slots
+
+- The next run is the queued, ready run with the **highest priority**, then the **oldest**, then the first queued.
+- `tasks.max_concurrent` lock slots limit how many runs execute at once. A normal run takes one slot; an
+  **exclusive** task takes all of them, so nothing runs beside it.
+- When the next run can't get its slots, the runs behind it **wait too** (head-of-line blocking): an exclusive run
+  is never starved by a stream of small ones.
+- `tasks.rate_limit_per_minute` (0 = no limit) caps how many runs start in any 60 seconds.
+- `tasks.lock_enabled: false` turns the slots off: every ready run starts at once.
+
+## Locks
+
+OS file locks under `<metadata_dir>/locks/`. The operating system releases a lock when the process holding it ends,
+however it ends, so a crash or a kill never leaves a stale lock and nothing checks process IDs. On Windows the release
+happens asynchronously, within milliseconds of the process ending.
+
+| File | Held by | Tells |
+|---|---|---|
+| `slots/slot-<n>.lock` | the worker, for each child it runs | how many slots are free |
+| `runs/<run_id>.lock` | the run's own process | whether a running run is still alive |
+| `workers/<worker_id>.lock` | a worker while it lives | whether its running runs are orphans |
+| `migrate.lock` | whoever applies schema migrations | that only one process migrates at a time |
+
+## One process per run
+
+The worker launches one child process per run and passes it the run ID. The child takes the run lock, loads the
+config (with the run's scope, if any), writes the run's own log files (see [Logging](logging.md#per-run-log-files))
+and executes the task. Its exit code:
+
+| Code | Meaning |
+|---|---|
+| `0` | succeeded |
+| `1` | failed, or will be retried |
+| `2` | crashed before it could record a result |
+| `3` | busy: the run is not claimed, already finished, or another process is executing it |
+| `4` | cancelled |
+
+## Retries and timeouts
+
+- A failure whose error code is **retryable** (`timeout`, `connection`, `rate_limited`, `http_5xx`) is queued again
+  while attempts are left: after `tasks.retry_backoff_seconds × 2^(attempt − 1)` seconds. Attempts are
+  `tasks.max_attempts`, or the task's own `max_attempts`.
+- A run that runs longer than its timeout (the task's `timeout_seconds`, else `tasks.timeout_seconds`; 0 = none) is
+  terminated and retried the same way, with error code `timeout`.
+
+## Cancelling
+
+- A **queued** run is cancelled at once.
+- A **running** run is asked to stop: it raises `TaskCancelledError` at its next `ctx.step()` or
+  `ctx.check_cancelled()` and ends `cancelled`. If it is still running `tasks.cancel_grace_seconds` later, the worker
+  terminates it.
+- A finished run can't be cancelled.
+
+## Abandoned runs and orphans
+
+- A child that exits without recording a result (killed, `os._exit`, a crash in the interpreter) is recorded
+  `failed` with error code `abandoned`.
+- When a worker dies, its running runs are **orphans**. The next worker checks each one: if the run's process is
+  still alive (its run lock is held) the run keeps its slot until it ends; if not, it is recorded `abandoned`.
+
+## Housekeeping
+
+Every hour the worker removes:
+
+- finished runs (and their steps) older than `tasks.history_keep_days`;
+- run log files older than `logging.retention_days`;
+- run lock files untouched for a day and not held.
+
+## Tables
+
+| Table | One row per |
+|---|---|
+| `task_runs` | run: task, params, scope, tracking ID, priority, status, attempt, times, worker, PID, exit code, error, result |
+| `task_steps` | step of an attempt: name, status, start and finish times, error |
+
+Migrations are numbered SQL files in `src/app_template/core/db/migrations/`, applied in order at startup; a feature
+with its own tables adds its own folder to `tasks.MIGRATIONS` (see [Adding a task](../template/adding-a-task.md)).
+
+## Declaring a task
+
+```python
+from pydantic import BaseModel
+
+from app_template.core.tasking import TaskContext
+from app_template.tasks import REGISTRY  # in src/app_template/tasks.py itself
+
+
+class ImportParams(BaseModel):
+    source: str
+
+
+@REGISTRY.task("import-orders", params=ImportParams, help="Import orders from a file", supports_dry_run=True)
+def import_orders(ctx: TaskContext, params: ImportParams) -> dict[str, int]:
+    with ctx.step("read") as log:  # checks for a cancel, records the step, times it
+        rows = read_orders(ctx.config, params.source, log)
+    with ctx.step("save") as log:
+        if not ctx.dry_run:
+            save_orders(rows, log)
+    return {"rows": len(rows)}
+```
+
+Declare tasks in `src/app_template/tasks.py`: the function only wires services (from `bootstrap.build_services`) to
+an ops feature, as `word-count` does with `ops/reports/`. Options on `task(...)`: `needs_scope`, `exclusive`, `supports_dry_run`, `priority` (the default when the caller gives
+none), `max_attempts` and `timeout_seconds` (override the `tasks` settings). Pass the step's `log` to everything the
+step calls, so their events carry the run's IDs.
+[Adding a task](../template/adding-a-task.md) walks through a whole feature.

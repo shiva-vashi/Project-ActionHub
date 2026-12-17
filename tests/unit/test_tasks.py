@@ -1,0 +1,181 @@
+"""Tests for tasks.py: opening the app, running here, waiting, the worker's child process, backups."""
+
+import os
+import sqlite3
+import threading
+from contextlib import closing
+from pathlib import Path
+
+import pytest
+
+from app_template import tasks
+from app_template.core.logging import LogContext, shutdown_logging
+from app_template.core.tasking import EXIT_BUSY, EXIT_OK, RunStatus
+from app_template.core.tasking.locks import release_all
+from helpers.app import make_app, make_config_dir
+from helpers.engine import build_registry
+
+CTX = LogContext.start("trk-tasks")
+
+
+def test_registry_declares_word_count() -> None:
+    spec = tasks.REGISTRY.get("word-count")
+    assert spec.supports_dry_run
+    assert not spec.needs_scope
+
+
+def test_read_config_creates_no_folders(tmp_path: Path) -> None:
+    # Arrange
+    folder = make_config_dir(tmp_path)
+
+    # Act
+    config = tasks.read_config(config_dir=folder, environ={})
+
+    # Assert
+    assert config.settings.server.api_port == 8000
+    assert not (tmp_path / "var" / "metadata").exists()
+
+
+def test_open_app_creates_database_and_starts_logging(tmp_path: Path) -> None:
+    # Arrange
+    folder = make_config_dir(tmp_path)
+
+    # Act
+    app = tasks.open_app(config_dir=folder, environ={}, overrides={"app.name": "renamed"})
+    CTX.info("hello", "test.hello")
+    shutdown_logging()
+
+    # Assert
+    assert app.config.settings.app.name == "renamed"
+    assert (app.config.paths.metadata_dir / "app.db").is_file()
+    assert "hello" in (app.config.paths.logs_dir / "app.log").read_text(encoding="utf-8")
+
+
+def test_run_here_runs_the_run_in_this_process(tmp_path: Path) -> None:
+    # Arrange
+    app = make_app(tmp_path)
+    run = app.queue.submit("word-count", ctx=CTX)
+
+    # Act
+    code = tasks.run_here(app, run.run_id)
+
+    # Assert
+    record = app.queue.get(run.run_id)
+    assert (code, record.status) == (EXIT_OK, RunStatus.SUCCEEDED)
+    assert record.worker_id is not None
+    assert record.worker_id.startswith("console-")
+
+
+def test_run_here_slots_busy_leaves_the_run_queued(tmp_path: Path) -> None:
+    # Arrange
+    app = make_app(tmp_path)
+    run = app.queue.submit("word-count", ctx=CTX)
+    taken = app.engine.locks.slots.acquire(exclusive=False)
+    assert taken is not None
+
+    # Act
+    code = tasks.run_here(app, run.run_id)
+    release_all(taken)
+
+    # Assert
+    assert (code, app.queue.get(run.run_id).status) == (EXIT_BUSY, RunStatus.QUEUED)
+
+
+def test_run_here_run_not_queued_is_busy(tmp_path: Path) -> None:
+    # Arrange
+    app = make_app(tmp_path)
+    run = app.queue.submit("word-count", ctx=CTX)
+    app.queue.cancel(run.run_id, ctx=CTX)
+
+    # Act / Assert
+    assert tasks.run_here(app, run.run_id) == EXIT_BUSY
+
+
+def test_wait_for_returns_when_finished_or_timed_out(tmp_path: Path) -> None:
+    # Arrange
+    app = make_app(tmp_path)
+    finished = app.queue.submit("word-count", ctx=CTX)
+    app.queue.cancel(finished.run_id, ctx=CTX)
+    waiting = app.queue.submit("word-count", ctx=CTX)
+
+    # Act
+    done = tasks.wait_for(app, finished.run_id)
+    timed_out = tasks.wait_for(app, waiting.run_id, timeout=0.1)
+
+    # Assert
+    assert done.status is RunStatus.CANCELLED
+    assert timed_out.status is RunStatus.QUEUED
+
+
+def test_child_command_and_environment_pin_the_loaded_config(tmp_path: Path) -> None:
+    # Arrange
+    app = make_app(tmp_path)
+
+    # Act
+    command = tasks.child_command()
+    env = tasks.child_environment(app.config, {"PATH": "x", "APP_ENV": "prod"})
+
+    # Assert
+    assert command[1:] == ["-m", "app_template", "run-claimed"]
+    assert env == {"PATH": "x", "APP_ENV": "dev", "APP_CONFIG_DIR": str(app.config.config_dir)}
+
+
+def test_run_claimed_executes_with_the_run_s_own_log_files(tmp_path: Path) -> None:
+    # Arrange
+    app = make_app(tmp_path)
+    run = app.queue.submit("word-count", ctx=CTX)
+    app.engine.store.claim(run.run_id, worker_id="w", host="h")
+    environ = {"APP_CONFIG_DIR": str(app.config.config_dir)}
+
+    # Act
+    code = tasks.run_claimed(run.run_id, environ=environ)
+    shutdown_logging()
+
+    # Assert
+    assert (code, app.queue.get(run.run_id).status) == (EXIT_OK, RunStatus.SUCCEEDED)
+    assert (app.config.paths.logs_dir / "runs" / f"{run.run_id}.log").stat().st_size > 0
+    assert not (app.config.paths.logs_dir / "app.log").exists()
+
+
+def test_backup_database_to_a_file_or_a_folder(tmp_path: Path) -> None:
+    # Arrange
+    app = make_app(tmp_path)
+    app.queue.submit("word-count", ctx=CTX)
+    folder = tmp_path / "backups"
+    folder.mkdir()
+
+    # Act
+    to_file = tasks.backup_database(app, tmp_path / "copies" / "app.db")
+    to_folder = tasks.backup_database(app, folder)
+
+    # Assert
+    assert to_folder.parent == folder
+    assert to_folder.name.startswith("app-")
+    for path in (to_file, to_folder):
+        with closing(sqlite3.connect(path)) as conn:
+            assert conn.execute("SELECT COUNT(*) FROM task_runs").fetchone()[0] == 1
+
+
+@pytest.mark.integration
+def test_run_worker_starts_each_run_in_its_own_process(tmp_path: Path) -> None:
+    # Arrange: the worker starts `python -m app_template run-claimed <run_id>`, which loads the same config
+    app = make_app(tmp_path, poll_seconds=0.05)
+    run = app.queue.submit("word-count", ctx=CTX)
+    stop = threading.Event()
+    worker = threading.Thread(target=tasks.run_worker, args=(app, stop), kwargs={"ctx": CTX})
+
+    # Act
+    worker.start()
+    record = tasks.wait_for(app, run.run_id, timeout=60)
+    stop.set()
+    worker.join(30)
+
+    # Assert
+    assert record.status is RunStatus.SUCCEEDED
+    assert record.pid not in (None, os.getpid())
+    assert not worker.is_alive()
+
+
+def test_open_app_custom_registry_is_used(tmp_path: Path) -> None:
+    app = make_app(tmp_path, registry=build_registry())
+    assert app.engine.registry.find("echo") is not None

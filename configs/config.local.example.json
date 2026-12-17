@@ -1,0 +1,8 @@
+{
+  "paths": {
+    "output_dir": "D:/Data/app_template/output"
+  },
+  "logging": {
+    "console_format": "text"
+  }
+}

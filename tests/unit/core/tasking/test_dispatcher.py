@@ -1,0 +1,417 @@
+"""Tests for the Dispatcher with a fake launcher: start order, slots, rate limit, timeouts, cancels, dead processes,
+orphans of stopped workers, and housekeeping."""
+
+import os
+import sys
+import threading
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import pytest
+
+from app_template.core.logging import LogContext
+from app_template.core.tasking import Dispatcher, Engine, RunRecord, RunStatus, SubprocessLauncher, execute_run
+from app_template.core.tasking.dispatcher import remove_older
+from app_template.core.tasking.locks import FileLock
+from helpers.clock import FakeClock
+from helpers.engine import claim, make_engine, submit
+
+
+@dataclass
+class FakeProcess:
+    pid: int = 4242
+    code: int | None = None
+    on_terminate: int | None = -15
+    terminated: bool = False
+
+    def poll(self) -> int | None:
+        return self.code
+
+    def terminate(self) -> None:
+        self.terminated = True
+        self.code = self.on_terminate
+
+
+@dataclass
+class FakeLauncher:
+    """`execute`: run the attempt in this process at once; `hang`: never finish until terminated; `die`: exit 9
+    without recording anything; `error`: fail to start."""
+
+    engine: Engine
+    mode: str = "execute"
+    launched: list[str] = field(default_factory=list)
+    processes: dict[str, FakeProcess] = field(default_factory=dict)
+
+    def launch(self, run: RunRecord) -> FakeProcess:
+        if self.mode == "error":
+            raise OSError("no such program")
+        self.launched.append(run.run_id)
+        process = FakeProcess()
+        if self.mode == "execute":
+            process.code = execute_run(self.engine, run.run_id)
+        elif self.mode == "die":
+            process.code = 9
+        self.processes[run.run_id] = process
+        return process
+
+
+def dispatcher(engine: Engine, launcher: FakeLauncher, clock: FakeClock, worker_id: str = "w-test") -> Dispatcher:
+    return Dispatcher(
+        engine=engine,
+        launcher=launcher,
+        log=LogContext.start("trk-worker"),
+        worker_id=worker_id,
+        host="host",
+        monotonic=clock.seconds,
+    )
+
+
+def test_tick_starts_runs_by_priority_within_the_slots(tmp_path: Path) -> None:
+    # Arrange
+    clock = FakeClock()
+    engine = make_engine(tmp_path, clock=clock, max_concurrent=2)
+    launcher = FakeLauncher(engine, mode="hang")
+    low = submit(engine, "echo", {"text": "low"}, priority=0)
+    high = submit(engine, "echo", {"text": "high"}, priority=5)
+    third = submit(engine, "echo", {"text": "third"}, priority=0)
+    worker = dispatcher(engine, launcher, clock)
+    worker.start()
+
+    # Act
+    worker.tick()
+
+    # Assert
+    assert launcher.launched == [high.run_id, low.run_id]
+    assert engine.store.get(third.run_id).status is RunStatus.QUEUED
+    assert engine.store.get(high.run_id).worker_id == "w-test"
+    worker.stop()
+
+
+def test_tick_finished_children_free_their_slot_for_the_next_run(tmp_path: Path) -> None:
+    # Arrange
+    clock = FakeClock()
+    engine = make_engine(tmp_path, clock=clock, max_concurrent=1)
+    launcher = FakeLauncher(engine)
+    first = submit(engine, "echo", {"text": "a"})
+    second = submit(engine, "echo", {"text": "b"})
+    worker = dispatcher(engine, launcher, clock)
+
+    # Act
+    worker.tick()  # starts first (it finishes at once)
+    worker.tick()  # reaps it, starts second
+
+    # Assert
+    assert launcher.launched == [first.run_id, second.run_id]
+    assert engine.store.get(first.run_id).status is RunStatus.SUCCEEDED
+
+
+def test_tick_exclusive_run_blocks_the_runs_behind_it(tmp_path: Path) -> None:
+    # Arrange
+    clock = FakeClock()
+    engine = make_engine(tmp_path, clock=clock, max_concurrent=2)
+    launcher = FakeLauncher(engine, mode="hang")
+    first = submit(engine, "echo", {"text": "a"}, priority=9)
+    big = submit(engine, "big", priority=5)
+    submit(engine, "echo", {"text": "after"}, priority=0)
+    worker = dispatcher(engine, launcher, clock)
+
+    # Act
+    worker.tick()
+
+    # Assert: one slot is free, but the exclusive run needs both, so the small run behind it waits too
+    assert launcher.launched == [first.run_id]
+    launcher.processes[first.run_id].code = 0
+    engine.store.finish(first.run_id, RunStatus.SUCCEEDED)
+    worker.tick()
+    assert launcher.launched == [first.run_id, big.run_id]
+
+
+def test_tick_lock_disabled_starts_every_ready_run(tmp_path: Path) -> None:
+    # Arrange
+    clock = FakeClock()
+    engine = make_engine(tmp_path, clock=clock, lock_enabled=False, max_concurrent=1)
+    launcher = FakeLauncher(engine, mode="hang")
+    for text in "abc":
+        submit(engine, "echo", {"text": text})
+
+    # Act
+    dispatcher(engine, launcher, clock).tick()
+
+    # Assert
+    assert len(launcher.launched) == 3
+
+
+def test_tick_rate_limit_caps_starts_per_minute(tmp_path: Path) -> None:
+    # Arrange
+    clock = FakeClock()
+    engine = make_engine(tmp_path, clock=clock, rate_limit_per_minute=2, lock_enabled=False)
+    launcher = FakeLauncher(engine)
+    for text in "abc":
+        submit(engine, "echo", {"text": text})
+    worker = dispatcher(engine, launcher, clock)
+
+    # Act
+    worker.tick()
+    started_first_minute = len(launcher.launched)
+    clock.advance(61)
+    worker.tick()
+
+    # Assert
+    assert (started_first_minute, len(launcher.launched)) == (2, 3)
+
+
+def test_tick_process_exiting_without_a_result_is_abandoned(tmp_path: Path) -> None:
+    # Arrange
+    clock = FakeClock()
+    engine = make_engine(tmp_path, clock=clock)
+    run = submit(engine, "echo", {"text": "a"})
+    worker = dispatcher(engine, FakeLauncher(engine, mode="die"), clock)
+
+    # Act
+    worker.tick()
+    worker.tick()
+
+    # Assert
+    record = engine.store.get(run.run_id)
+    assert (record.status, record.error_code, record.exit_code) == (RunStatus.FAILED, "abandoned", 9)
+    assert engine.locks.slots.free() == 1
+
+
+def test_tick_launch_error_fails_the_run_and_frees_the_slot(tmp_path: Path) -> None:
+    # Arrange
+    clock = FakeClock()
+    engine = make_engine(tmp_path, clock=clock)
+    run = submit(engine, "echo", {"text": "a"})
+
+    # Act
+    dispatcher(engine, FakeLauncher(engine, mode="error"), clock).tick()
+
+    # Assert
+    record = engine.store.get(run.run_id)
+    assert (record.status, record.error_code) == (RunStatus.FAILED, "dependency_missing")
+    assert engine.locks.slots.free() == 1
+
+
+def test_tick_timeout_stops_the_process_and_retries_then_fails(tmp_path: Path) -> None:
+    # Arrange
+    clock = FakeClock()
+    engine = make_engine(tmp_path, clock=clock, timeout_seconds=60, max_attempts=2, retry_backoff_seconds=5)
+    launcher = FakeLauncher(engine, mode="hang")
+    run = submit(engine, "echo", {"text": "a"})
+    worker = dispatcher(engine, launcher, clock)
+
+    # Act: attempt 1 times out and is queued again
+    worker.tick()
+    clock.advance(61)
+    worker.tick()  # terminates
+    worker.tick()  # reaps
+    after_first = engine.store.get(run.run_id)
+    clock.advance(5)
+    worker.tick()  # attempt 2 starts
+    clock.advance(61)
+    worker.tick()
+    worker.tick()
+
+    # Assert
+    assert (after_first.status, after_first.error_code) == (RunStatus.QUEUED, "timeout")
+    final = engine.store.get(run.run_id)
+    assert (final.status, final.error_code, final.attempt) == (RunStatus.FAILED, "timeout", 2)
+    assert all(p.terminated for p in launcher.processes.values())
+
+
+def test_tick_task_timeout_overrides_the_setting(tmp_path: Path) -> None:
+    # Arrange: the "wait" task sets timeout_seconds=30; the setting says no limit
+    clock = FakeClock()
+    engine = make_engine(tmp_path, clock=clock, timeout_seconds=0, max_attempts=1)
+    launcher = FakeLauncher(engine, mode="hang")
+    run = submit(engine, "wait")
+    worker = dispatcher(engine, launcher, clock)
+
+    # Act
+    worker.tick()
+    clock.advance(31)
+    worker.tick()
+
+    # Assert
+    assert launcher.processes[run.run_id].terminated
+
+
+def test_tick_cancel_requested_stops_the_process_after_the_grace_period(tmp_path: Path) -> None:
+    # Arrange
+    clock = FakeClock()
+    engine = make_engine(tmp_path, clock=clock, cancel_grace_seconds=10)
+    launcher = FakeLauncher(engine, mode="hang")
+    run = submit(engine, "echo", {"text": "a"})
+    worker = dispatcher(engine, launcher, clock)
+    worker.tick()
+    engine.store.request_cancel(run.run_id)
+
+    # Act
+    worker.tick()  # sees the request: grace starts
+    terminated_early = launcher.processes[run.run_id].terminated
+    clock.advance(10)
+    worker.tick()  # grace over: terminates
+    worker.tick()  # reaps
+
+    # Assert
+    record = engine.store.get(run.run_id)
+    assert not terminated_early
+    assert (record.status, record.error_code) == (RunStatus.CANCELLED, "cancelled")
+
+
+def test_tick_orphan_of_a_stopped_worker_is_abandoned_when_its_process_is_gone(tmp_path: Path) -> None:
+    # Arrange: a run claimed by a worker that no longer holds its worker lock, with no process holding the run lock
+    clock = FakeClock()
+    engine = make_engine(tmp_path, clock=clock)
+    orphan = claim(engine, submit(engine, "echo", {"text": "a"}), worker_id="w-dead")
+
+    # Act
+    dispatcher(engine, FakeLauncher(engine, mode="hang"), clock).tick()
+
+    # Assert
+    record = engine.store.get(orphan.run_id)
+    assert (record.status, record.error_code) == (RunStatus.FAILED, "abandoned")
+
+
+def test_tick_live_orphan_keeps_its_slot_reserved(tmp_path: Path) -> None:
+    # Arrange: the dead worker's run process still holds its run lock
+    clock = FakeClock()
+    engine = make_engine(tmp_path, clock=clock, max_concurrent=1)
+    orphan = claim(engine, submit(engine, "echo", {"text": "a"}), worker_id="w-dead")
+    run_lock = FileLock(engine.locks.run_lock_path(orphan.run_id))
+    run_lock.try_acquire()
+    waiting = submit(engine, "echo", {"text": "b"})
+    launcher = FakeLauncher(engine, mode="hang")
+
+    # Act
+    dispatcher(engine, launcher, clock).tick()
+
+    # Assert
+    assert launcher.launched == []
+    assert engine.store.get(orphan.run_id).status is RunStatus.RUNNING
+    assert engine.store.get(waiting.run_id).status is RunStatus.QUEUED
+    run_lock.release()
+
+
+def test_tick_runs_of_a_live_worker_are_left_alone(tmp_path: Path) -> None:
+    # Arrange
+    clock = FakeClock()
+    engine = make_engine(tmp_path, clock=clock, max_concurrent=2)
+    other = dispatcher(engine, FakeLauncher(engine, mode="hang"), clock, worker_id="w-other")
+    other.start()
+    theirs = claim(engine, submit(engine, "echo", {"text": "a"}), worker_id="w-other")
+
+    # Act
+    dispatcher(engine, FakeLauncher(engine, mode="hang"), clock).tick()
+
+    # Assert
+    assert engine.store.get(theirs.run_id).status is RunStatus.RUNNING
+    other.stop()
+
+
+def test_run_forever_ticks_until_stopped_and_waits_for_children(tmp_path: Path) -> None:
+    # Arrange
+    clock = FakeClock()
+    engine = make_engine(tmp_path, clock=clock, poll_seconds=0.01)
+    run = submit(engine, "echo", {"text": "a"})
+    worker = Dispatcher(engine=engine, launcher=FakeLauncher(engine), log=LogContext.start("trk-w"))
+    stop = threading.Event()
+    thread = threading.Thread(target=worker.run_forever, args=(stop,), kwargs={"wait_seconds": 1})
+
+    # Act
+    thread.start()
+    deadline = time.monotonic() + 5
+    while engine.store.get(run.run_id).status is not RunStatus.SUCCEEDED and time.monotonic() < deadline:
+        time.sleep(0.01)
+    stop.set()
+    thread.join(5)
+
+    # Assert
+    assert engine.store.get(run.run_id).status is RunStatus.SUCCEEDED
+    assert not thread.is_alive()
+    assert not worker.children
+
+
+def test_stop_waits_for_children_then_leaves_the_rest_running(tmp_path: Path) -> None:
+    # Arrange
+    clock = FakeClock()
+    engine = make_engine(tmp_path, clock=clock, poll_seconds=0.01)
+    launcher = FakeLauncher(engine, mode="hang")
+    submit(engine, "echo", {"text": "a"})
+    worker = Dispatcher(engine=engine, launcher=launcher, log=LogContext.start("trk-w"))
+    worker.start()
+    worker.tick()
+
+    # Act
+    worker.stop(wait_seconds=0.05)
+
+    # Assert
+    assert len(worker.children) == 1
+    assert engine.locks.slots.free() == 1
+
+
+def test_housekeeping_prunes_old_runs_logs_and_stale_lock_files(tmp_path: Path) -> None:
+    # Arrange
+    clock = FakeClock()
+    engine = make_engine(tmp_path, clock=clock)
+    old = submit(engine, "echo", {"text": "a"})
+    engine.store.request_cancel(old.run_id)
+    runs_logs = engine.config.paths.logs_dir / "runs"
+    runs_logs.mkdir(parents=True)
+    old_log = runs_logs / "run-old.log"
+    old_log.write_text("x", encoding="utf-8")
+    lock_file = engine.locks.run_lock_path("run-old")
+    lock_file.parent.mkdir(parents=True)
+    lock_file.write_text("", encoding="utf-8")
+    past = clock.current.timestamp() - 40 * 86400
+    os.utime(old_log, (past, past))
+    os.utime(lock_file, (past, past))
+    clock.advance(40 * 86400)
+    worker = dispatcher(engine, FakeLauncher(engine), clock)
+
+    # Act
+    worker.tick()
+
+    # Assert
+    assert engine.store.list_runs() == []
+    assert not old_log.exists()
+    assert not lock_file.exists()
+
+
+def test_remove_older_skips_held_lock_files(tmp_path: Path) -> None:
+    # Arrange
+    held = FileLock(tmp_path / "held.lock")
+    held.try_acquire()
+    future = time.time() + 10
+
+    # Act
+    removed = remove_older(tmp_path, future, ("*.lock",), skip_locked=True)
+
+    # Assert
+    assert removed == 0
+    held.release()
+
+
+def test_subprocess_launcher_appends_the_run_id(tmp_path: Path) -> None:
+    # Arrange
+    engine = make_engine(tmp_path)
+    run = submit(engine, "echo", {"text": "a"})
+    out = tmp_path / "args.txt"
+    script = f"import sys, pathlib; pathlib.Path(r'{out}').write_text(sys.argv[-1])"
+    launcher = SubprocessLauncher([sys.executable, "-c", script])
+
+    # Act
+    process = launcher.launch(run)
+    deadline = time.monotonic() + 30
+    while process.poll() is None and time.monotonic() < deadline:
+        time.sleep(0.02)
+
+    # Assert
+    assert process.poll() == 0
+    assert out.read_text(encoding="utf-8") == run.run_id
+
+
+@pytest.fixture(autouse=True)
+def _no_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("APP_ENV", raising=False)

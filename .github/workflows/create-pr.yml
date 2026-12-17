@@ -1,0 +1,46 @@
+name: Create Pull Request
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_branch:
+        description: "Branch with the changes"
+        required: true
+        type: string
+      target_branch:
+        description: "Branch to merge into (PRs into main must come from stage)"
+        required: true
+        type: choice
+        options: [stage, main]
+        default: stage
+      title:
+        description: "Pull request title"
+        required: true
+        type: string
+      issue:
+        description: "Issue number this fixes (optional, digits only)"
+        required: false
+        type: string
+      draft:
+        description: "Open as a draft"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  pr:
+    permissions:
+      contents: read
+      pull-requests: write
+    uses: shiva-vashi/shared-workflows/.github/workflows/create-pr.yml@v1
+    with:
+      source_branch: ${{ inputs.source_branch }}
+      target_branch: ${{ inputs.target_branch }}
+      title: ${{ inputs.title }}
+      issue: ${{ inputs.issue }}
+      draft: ${{ inputs.draft }}
+    secrets:
+      PR_TOKEN: ${{ secrets.PR_TOKEN }}

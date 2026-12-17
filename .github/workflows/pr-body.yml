@@ -1,0 +1,17 @@
+name: Pull Request Body
+
+on:
+  workflow_run:
+    workflows: [Build and Test, Workflow Lint, Dependency audit, CodeQL, Dependency Review, Enforce Branch Rule, Version Bump]
+    types: [requested, completed]
+
+permissions:
+  contents: read
+
+jobs:
+  body:
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: write
+    uses: shiva-vashi/shared-workflows/.github/workflows/pr-body.yml@v1

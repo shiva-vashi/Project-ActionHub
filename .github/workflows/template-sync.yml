@@ -1,0 +1,70 @@
+name: Template sync
+
+# Opens (or updates) one pull request with the template's latest changes. Runs only in projects made from the
+# template, never in the template itself. Setup (the TEMPLATE_SYNC_TOKEN secret), what's ignored and how the
+# renamed package is handled: docs/template/updating-from-the-template.md
+
+on:
+  schedule:
+    - cron: "0 6 1 * *"   # the 1st of each month, 06:00 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: template-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    name: Sync from the template
+    if: github.repository != 'shiva-vashi/python-repo-template'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check the token
+        env:
+          TOKEN: ${{ secrets.TEMPLATE_SYNC_TOKEN }}
+        run: |
+          if [ -z "$TOKEN" ]; then
+            echo "::error::Add the TEMPLATE_SYNC_TOKEN secret: see docs/template/updating-from-the-template.md"
+            exit 1
+          fi
+
+      # The sync pull request targets stage, because main only accepts merges from stage.
+      - name: Check out stage
+        uses: actions/checkout@v7
+        with:
+          ref: stage
+          token: ${{ secrets.TEMPLATE_SYNC_TOKEN }}
+          persist-credentials: false
+
+      # Python for the remap hook below (scripts/init_project.py).
+      - name: Set up uv and Python
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: "3.14"
+
+      # The template's files arrive under src/app_template/; the precommit hook runs after the pull and before
+      # .templatesyncignore is applied, and moves them onto this project's package and names (.github/template.json).
+      - name: Sync
+        uses: AndreasAugustin/actions-template-sync@6e1d0089686f8940604fc15baae62367bf6ee860 # v2.6.0
+        with:
+          source_repo_path: shiva-vashi/python-repo-template
+          # source_branch: the template's branch to pull; upstream_branch: this project's branch the PR targets.
+          source_branch: main
+          upstream_branch: stage
+          source_gh_token: ${{ secrets.TEMPLATE_SYNC_TOKEN }}
+          target_gh_token: ${{ secrets.TEMPLATE_SYNC_TOKEN }}
+          pr_title: "Template sync: changes from python-repo-template"
+          pr_labels: template-sync
+          pr_commit_msg: "chore(template): merge template changes"
+          is_pr_cleanup: true
+          is_allow_hooks: true
+          hooks: |
+            precommit:
+              commands:
+                - uv run --no-project python scripts/init_project.py --remap
+                - uvx ruff format . || true

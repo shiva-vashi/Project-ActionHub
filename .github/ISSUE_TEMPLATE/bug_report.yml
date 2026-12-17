@@ -1,0 +1,49 @@
+name: Bug report
+description: Something fails, crashes or gives a wrong result.
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Console
+        - API
+        - Web UI
+        - Tasks / queue / locks
+        - Config
+        - Logging
+        - A feature (ops)
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you saw, and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: "1. Run ...\n2. ..."
+    validations:
+      required: true
+  - type: input
+    id: tracking
+    attributes:
+      label: Tracking ID or run ID
+      description: From the log line or the run's status, so the logs can be found.
+  - type: textarea
+    id: logs
+    attributes:
+      label: Log lines
+      description: Remove secrets and personal data first.
+      render: text
+  - type: input
+    id: version
+    attributes:
+      label: Version or commit

@@ -1,0 +1,23 @@
+version: 2
+
+# One pull request a month with every update, uv and GitHub Actions together. Security updates still come
+# separately as soon as a vulnerability is known, when they're on in Settings › Security.
+multi-ecosystem-groups:
+  all-dependencies:
+    schedule:
+      interval: monthly
+    # Update PRs target stage, because main only accepts merges from stage.
+    target-branch: stage
+    commit-message:
+      prefix: "deps"
+
+updates:
+  - package-ecosystem: uv
+    directory: /
+    patterns: ["*"]
+    multi-ecosystem-group: all-dependencies
+
+  - package-ecosystem: github-actions
+    directory: /
+    patterns: ["*"]
+    multi-ecosystem-group: all-dependencies

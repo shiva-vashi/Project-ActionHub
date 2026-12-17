@@ -1,0 +1,123 @@
+# Project definition for uv (https://docs.astral.sh/uv/). uv.lock pins the exact versions every machine installs.
+#   Install everything:   uv sync            (runtime + the dev group)
+#   Runtime only:         uv sync --no-dev
+# After editing dependencies, run `uv lock` and commit uv.lock with this file.
+
+[project]
+name = "app-template"
+version = "1.0.0"
+description = "Python application template: layered config, traceable logging, and a queued, locked task runner."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.14"
+dependencies = [
+    # Typed, validated config and task inputs
+    "pydantic>=2.14",
+    # Console interface
+    "typer>=0.29",
+    # API and web interfaces
+    "fastapi>=0.168",
+    "uvicorn>=0.56",
+    "jinja2>=3.1.6",
+    "python-multipart>=0.0.34",
+]
+
+[project.scripts]
+# app-template <command>: the console; app-template api / web: the servers (see src/app_template/main.py)
+app-template = "app_template.main:run"
+
+[dependency-groups]
+dev = [
+    "ruff>=0.17.7",
+    "mypy>=2.4",
+    "pytest>=9.2",
+    "pytest-cov>=7.1",
+    # FastAPI's TestClient
+    "httpx>=0.29",
+    "pre-commit>=4.7",
+]
+
+[build-system]
+requires = ["uv_build>=0.13,<0.14"]
+build-backend = "uv_build"
+
+# --- Lint and format ----------------------------------------------------------------------------------------
+
+[tool.ruff]
+target-version = "py314"
+line-length = 120
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = [
+    "E", "W",   # pycodestyle
+    "F",        # pyflakes
+    "I",        # import order
+    "N",        # naming
+    "UP",       # newer syntax
+    "B",        # likely bugs
+    "S",        # security (bandit)
+    "C4",       # comprehensions
+    "SIM",      # simplifications
+    "PTH",      # pathlib over os.path
+    "DTZ",      # timezone-aware datetimes
+    "T20",      # no stray print()
+    "ARG",      # unused arguments
+    "PT",       # pytest style
+    "TID",      # import rules
+    "PL",       # pylint
+    "RUF",      # ruff's own rules
+]
+
+[tool.ruff.lint.per-file-ignores]
+# Tests assert, use magic numbers and fixtures that look like unused arguments.
+"tests/**" = ["S101", "PLR2004", "ARG001", "ARG002"]
+# The console interface writes to the terminal.
+"src/app_template/interfaces/console/**" = ["T20"]
+# Scripts report to the terminal.
+"scripts/**" = ["T20"]
+
+[tool.ruff.lint.flake8-tidy-imports]
+ban-relative-imports = "all"
+
+# --- Types --------------------------------------------------------------------------------------------------
+
+[tool.mypy]
+python_version = "3.14"
+strict = true
+files = ["src", "tests", "scripts"]
+# Module names come from these roots, so tests/unit and tests/integration can hold files with the same name.
+mypy_path = "src,tests,scripts"
+explicit_package_bases = true
+plugins = ["pydantic.mypy"]
+warn_unreachable = true
+
+# --- Tests and coverage -------------------------------------------------------------------------------------
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# tests/ and scripts/ are on the import path: tests import `helpers.<module>` and the scripts by name.
+pythonpath = ["tests", "scripts"]
+addopts = ["-ra", "--strict-markers", "--strict-config", "--import-mode=importlib"]
+markers = [
+    "integration: touches the file system, SQLite, processes or HTTP (slower)",
+]
+
+[tool.coverage.run]
+branch = true
+source = ["app_template"]
+
+[tool.coverage.report]
+fail_under = 80
+show_missing = true
+skip_empty = true
+exclude_also = [
+    "if TYPE_CHECKING:",
+    "if __name__ == .__main__.:",
+    "\\.\\.\\.",
+]
+
+# --- Layer rules ------------------------------------------------------------------------------------------
+# Imports only point down: main → interfaces → tasks → bootstrap → ops → services → utilities → core, and the
+# interfaces never import each other. tests/unit/test_layers.py checks this with the standard library's ast
+# (the rules themselves are in tests/helpers/layers.py), so it runs wherever pytest runs.
