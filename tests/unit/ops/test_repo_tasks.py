@@ -1,0 +1,510 @@
+"""Tests for ops.repo_tasks: reading events files, storing progress, and running a repository task with a fake
+command runner."""
+
+import dataclasses
+import json
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from helpers.app import make_app
+from helpers.repos import onboard_tool_repo
+from project_action_hub import tasks
+from project_action_hub.bootstrap import build_repo_run_store, manifest_snapshot_dir
+from project_action_hub.core.exceptions import TaskCancelledError
+from project_action_hub.core.logging import LogContext
+from project_action_hub.core.tasking import TaskContext
+from project_action_hub.core.tasking.locks import FileLock
+from project_action_hub.ops.repo_tasks import (
+    RepoRunError,
+    RepoRunStore,
+    RepoRunTools,
+    RepoTaskParams,
+    outcome_of,
+    run_repo_task,
+)
+from project_action_hub.ops.repo_tasks.events import EventReader
+from project_action_hub.services.commands import Command, CommandResult, Watch
+from project_action_hub.services.repos import read_snapshot
+
+CTX = LogContext.start("trk-repo-tasks")
+TIME = "2026-12-17T06:00:00+05:30"
+
+type Script = Callable[[Command, Watch], CommandResult]
+
+
+@dataclass
+class FakeRunner:
+    """Runs `script` instead of a program; keeps every command it was given."""
+
+    script: Script
+    commands: list[Command] = field(default_factory=list)
+
+    def run(self, command: Command, watch: Watch) -> CommandResult:
+        self.commands.append(command)
+        return self.script(command, watch)
+
+
+class Ticks:
+    """A monotonic clock that returns `values` in turn, then the last one forever."""
+
+    def __init__(self, *values: float) -> None:
+        self.values = list(values)
+
+    def __call__(self) -> float:
+        return self.values.pop(0) if len(self.values) > 1 else self.values[0]
+
+
+def event(kind: str, run_id: str, **fields: Any) -> dict[str, Any]:
+    return {"schema_version": "1", "time": TIME, "run_id": run_id, "event": kind, **fields}
+
+
+def write_events(command: Command, *events: dict[str, Any] | str) -> None:
+    with Path(command.env["ACTIONHUB_EVENTS_FILE"]).open("a", encoding="utf-8") as file:
+        for line in events:
+            file.write((line if isinstance(line, str) else json.dumps(line)) + "\n")
+
+
+def exits(code: int, *, stdout: str = "", stderr: str = "") -> Script:
+    def script(command: Command, watch: Watch) -> CommandResult:
+        command.stdout.write_text(stdout, encoding="utf-8")
+        command.stderr.write_text(stderr, encoding="utf-8")
+        return CommandResult(exit_code=code)
+
+    return script
+
+
+@dataclass
+class Harness:
+    app: tasks.App
+    root: Path
+    tmp_path: Path
+
+    @property
+    def store(self) -> RepoRunStore:
+        return build_repo_run_store(self.app.config)
+
+    def context(
+        self, task: str = "make", inputs: dict[str, Any] | None = None, *, dry_run: bool = False
+    ) -> TaskContext:
+        run = tasks.queue_repo_task(
+            self.app,
+            "Tool-Repo",
+            task,
+            {"count": 2} if inputs is None and task == "make" else inputs,
+            ctx=CTX,
+            dry_run=dry_run,
+        )
+        claimed = self.app.engine.store.claim(run.run_id, worker_id="worker-test", host="host")
+        assert claimed is not None
+        output = self.app.config.paths.output_dir / run.run_id
+        output.mkdir(parents=True)
+        return TaskContext(run=claimed, log=CTX, config=self.app.config, output_dir=output, store=self.app.engine.store)
+
+    def tools(
+        self, script: Script, *, timeout: float = 0, monotonic: Callable[[], float] = lambda: 0.0
+    ) -> RepoRunTools:
+        return RepoRunTools(
+            snapshot=read_snapshot(manifest_snapshot_dir(self.app.config), "Tool-Repo"),
+            contract=self.app.repos.validator(),
+            runner=FakeRunner(script),
+            store=self.store,
+            locks_dir=self.tmp_path / "locks",
+            timeout_seconds=timeout,
+            environ={
+                "PATH": "/bin",
+                "KEEP": "yes",
+                "APP_ENV": "prod",
+                "APP_CONFIG_DIR": "/hub",
+                "app__logging__level": "x",
+            },
+            monotonic=monotonic,
+        )
+
+
+@pytest.fixture
+def hub(tmp_path: Path) -> Harness:
+    root = onboard_tool_repo(tmp_path)
+    return Harness(app=make_app(tmp_path), root=root, tmp_path=tmp_path)
+
+
+def params_of(ctx: TaskContext) -> RepoTaskParams:
+    return RepoTaskParams.model_validate(ctx.run.params)
+
+
+# Running
+
+
+def test_run_repo_task_runs_the_command_and_records_its_progress(hub: Harness) -> None:
+    # Arrange
+    ctx = hub.context(inputs={"count": 2, "code": 0}, dry_run=True)
+    run_id = ctx.run.run_id
+
+    def script(command: Command, watch: Watch) -> CommandResult:
+        item = {"id": "trk-1", "name": "Kailash at dawn"}
+        write_events(command, event("run.started", run_id), event("item.started", run_id, item=item))
+        assert watch() is None
+        write_events(
+            command,
+            event("item.finished", run_id, item={**item, "status": "succeeded"}, progress={"done": 1, "total": 2}),
+            event("log", run_id, message="half way", level="warning"),
+            event("run.finished", run_id, outcome="succeeded"),
+        )
+        return CommandResult(exit_code=0)
+
+    tools = hub.tools(script)
+
+    # Act
+    result = run_repo_task(ctx, params_of(ctx), tools)
+    progress = hub.store.get(run_id)
+
+    # Assert
+    assert result == {
+        "repo": "Tool-Repo",
+        "task": "make",
+        "exit_code": 0,
+        "outcome": "succeeded",
+        "done": 1,
+        "total": 2,
+    }
+    command = tools.runner.commands[0]  # type: ignore[attr-defined]
+    assert command.argv[1:] == ["tool.py", "make", "2", "--code", "0", "--dry-run"]
+    assert command.cwd == hub.root.resolve()
+    assert command.env["ACTIONHUB_RUN_ID"] == run_id
+    assert command.env["ACTIONHUB_EVENTS_FILE"] == str(ctx.output_dir / "events.jsonl")
+    assert {k: v for k, v in command.env.items() if not k.startswith("ACTIONHUB_")} == {"PATH": "/bin", "KEEP": "yes"}
+    assert progress is not None
+    assert (progress.done, progress.total, progress.reported_outcome, progress.outcome) == (
+        1,
+        2,
+        "succeeded",
+        "succeeded",
+    )
+    assert [(i.item_id, i.status, i.started_at, i.finished_at) for i in progress.items] == [
+        ("trk-1", "succeeded", TIME, TIME)
+    ]
+    assert [(log.level, log.source, log.message) for log in progress.logs] == [("warning", "app", "half way")]
+
+
+def test_run_repo_task_prints_only_task_returns_its_output(hub: Harness) -> None:
+    # Arrange
+    ctx = hub.context("hello", {})
+
+    # Act
+    result = run_repo_task(ctx, params_of(ctx), hub.tools(exits(0, stdout="hello there\n")))
+
+    # Assert
+    assert result["output"] == "hello there\n"
+    assert (result["done"], result["total"]) == (None, None)
+
+
+def test_run_repo_task_bad_event_lines_are_logged_and_skipped(hub: Harness) -> None:
+    # Arrange
+    ctx = hub.context()
+    run_id = ctx.run.run_id
+
+    def script(command: Command, watch: Watch) -> CommandResult:
+        write_events(
+            command,
+            "not json",
+            json.dumps(event("run.progress", run_id)),  # no progress
+            json.dumps(event("log", "another-run", message="hi")),
+            json.dumps(event("run.progress", run_id, progress={"done": 3, "total": None})),
+        )
+        return CommandResult(exit_code=0)
+
+    # Act
+    run_repo_task(ctx, params_of(ctx), hub.tools(script))
+    progress = hub.store.get(run_id)
+
+    # Assert
+    assert progress is not None
+    assert progress.describe() == "3 done"
+    messages = [log.message for log in progress.logs if log.level == "warning"]
+    assert messages[0].startswith("events line 1: not JSON")
+    assert messages[1] == "events line 2: (root): 'progress' is a required property"
+    assert messages[2] == f"events line 3: run_id is 'another-run', not this run's {run_id!r}"
+
+
+@pytest.mark.parametrize(
+    ("code", "error_code", "retryable"),
+    [
+        pytest.param(1, "repo_failed", False, id="unlisted"),
+        pytest.param(3, "repo_busy", True, id="busy"),
+        pytest.param(5, "repo_invalid_input", False, id="invalid-input"),
+    ],
+)
+def test_run_repo_task_failing_exit_code_raises_by_its_outcome(
+    hub: Harness, code: int, error_code: str, retryable: bool
+) -> None:
+    # Arrange
+    ctx = hub.context()
+
+    # Act
+    with pytest.raises(RepoRunError) as caught:
+        run_repo_task(ctx, params_of(ctx), hub.tools(exits(code, stderr="Traceback...\nValueError: no\n")))
+
+    # Assert
+    assert (caught.value.code, caught.value.retryable) == (error_code, retryable)
+    assert str(caught.value).endswith(
+        f"exited with code {code} ({error_code.removeprefix('repo_')}): Traceback...\nValueError: no"
+    )
+    progress = hub.store.get(ctx.run.run_id)
+    assert progress is not None
+    assert (progress.exit_code, progress.outcome) == (code, error_code.removeprefix("repo_"))
+
+
+def test_run_repo_task_failing_without_stderr_names_the_code_alone(hub: Harness) -> None:
+    # Arrange
+    ctx = hub.context()
+
+    # Act / Assert
+    with pytest.raises(RepoRunError, match=r"Tool-Repo make exited with code 9 \(failed\)$"):
+        run_repo_task(ctx, params_of(ctx), hub.tools(exits(9)))
+
+
+def test_run_repo_task_cancelled_exit_code_cancels_the_run(hub: Harness) -> None:
+    # Arrange
+    ctx = hub.context()
+
+    # Act / Assert
+    with pytest.raises(TaskCancelledError, match="exited with code 4"):
+        run_repo_task(ctx, params_of(ctx), hub.tools(exits(4)))
+
+
+def test_run_repo_task_cancel_request_stops_the_command(hub: Harness) -> None:
+    # Arrange
+    ctx = hub.context()
+
+    def script(command: Command, watch: Watch) -> CommandResult:
+        hub.app.engine.store.request_cancel(ctx.run.run_id)
+        return CommandResult(exit_code=1, stopped=watch())
+
+    # Act
+    with pytest.raises(TaskCancelledError, match="its command was stopped"):
+        run_repo_task(ctx, params_of(ctx), hub.tools(script))
+
+    # Assert
+    progress = hub.store.get(ctx.run.run_id)
+    assert progress is not None
+    assert progress.outcome == "cancelled"
+
+
+def test_run_repo_task_timeout_stops_the_command(hub: Harness) -> None:
+    # Arrange: the deadline is 0 + 5; the first watch is at 10
+    ctx = hub.context("hello", {})
+
+    def script(command: Command, watch: Watch) -> CommandResult:
+        return CommandResult(exit_code=1, stopped=watch())
+
+    # Act
+    with pytest.raises(TimeoutError, match="Stopped after the 5 s timeout"):
+        run_repo_task(ctx, params_of(ctx), hub.tools(script, timeout=5, monotonic=Ticks(0, 10)))
+
+    # Assert
+    progress = hub.store.get(ctx.run.run_id)
+    assert progress is not None
+    assert progress.outcome == "failed"
+
+
+def test_run_repo_task_exclusive_task_waits_for_the_repo_lock_until_cancelled(
+    hub: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Arrange: another exclusive run holds the lock; the run is cancelled while it waits
+    ctx = hub.context()
+    held = FileLock(hub.tmp_path / "locks" / "Tool-Repo.lock")
+    assert held.try_acquire()
+    monkeypatch.setattr(time, "sleep", lambda _: hub.app.engine.store.request_cancel(ctx.run.run_id))
+
+    # Act
+    try:
+        with pytest.raises(TaskCancelledError):
+            run_repo_task(ctx, params_of(ctx), hub.tools(exits(0)))
+    finally:
+        held.release()
+
+    # Assert
+    progress = hub.store.get(ctx.run.run_id)
+    assert progress is not None
+    assert [log.message for log in progress.logs] == [
+        "Waiting for Tool-Repo's run lock: another exclusive task is running"
+    ]
+
+
+def test_run_repo_task_exclusive_task_wait_ends_at_the_timeout(hub: Harness) -> None:
+    # Arrange
+    ctx = hub.context()
+    held = FileLock(hub.tmp_path / "locks" / "Tool-Repo.lock")
+    assert held.try_acquire()
+
+    # Act / Assert
+    try:
+        with pytest.raises(TimeoutError, match="Still waiting for Tool-Repo's run lock"):
+            run_repo_task(ctx, params_of(ctx), hub.tools(exits(0), timeout=1, monotonic=Ticks(0, 10)))
+    finally:
+        held.release()
+
+
+def test_run_repo_task_releases_the_repo_lock(hub: Harness) -> None:
+    # Arrange
+    ctx = hub.context()
+
+    # Act
+    run_repo_task(ctx, params_of(ctx), hub.tools(exits(0)))
+
+    # Assert
+    assert FileLock(hub.tmp_path / "locks" / "Tool-Repo.lock").try_acquire()
+
+
+@pytest.mark.parametrize(
+    ("params", "message"),
+    [
+        pytest.param({"task": "nope"}, "Tool-Repo has no task 'nope'", id="unknown-task"),
+        pytest.param({"inputs": {"count": "x"}}, "count: 'x' is not of type 'integer'", id="wrong-type"),
+        pytest.param({"inputs": {}}, "'count' is a required property", id="missing-required"),
+        pytest.param({"inputs": {"count": 1, "zzz": 1}}, "make takes no input zzz", id="unknown-input"),
+    ],
+)
+def test_run_repo_task_inputs_that_dont_fit_raise_invalid_input(
+    hub: Harness, params: dict[str, Any], message: str
+) -> None:
+    # Arrange
+    ctx = hub.context()
+    request = params_of(ctx).model_copy(update=params)
+
+    # Act / Assert
+    with pytest.raises(RepoRunError, match=message) as caught:
+        run_repo_task(ctx, request, hub.tools(exits(0)))
+    assert caught.value.code == "repo_invalid_input"
+
+
+@pytest.mark.parametrize(
+    ("cwd", "code", "message"),
+    [
+        pytest.param("..", "repo_invalid_input", "outside the repository", id="outside"),
+        pytest.param("missing", "repo_not_found", "doesn't exist", id="missing"),
+    ],
+)
+def test_run_repo_task_unusable_working_folder_raises(hub: Harness, cwd: str, code: str, message: str) -> None:
+    # Arrange
+    ctx = hub.context()
+    tools = hub.tools(exits(0))
+    manifest = json.loads(json.dumps(tools.snapshot.manifest))
+    manifest["invoke"]["cwd"] = cwd
+    tools = dataclasses.replace(tools, snapshot=dataclasses.replace(tools.snapshot, manifest=manifest))
+
+    # Act / Assert
+    with pytest.raises(RepoRunError, match=message) as caught:
+        run_repo_task(ctx, params_of(ctx), tools)
+    assert caught.value.code == code
+
+
+def test_run_repo_task_program_that_cant_start_raises_not_found(hub: Harness) -> None:
+    # Arrange
+    ctx = hub.context()
+
+    def script(command: Command, watch: Watch) -> CommandResult:
+        raise FileNotFoundError("no such program")
+
+    # Act / Assert
+    with pytest.raises(RepoRunError, match=r"Couldn't start .*no such program") as caught:
+        run_repo_task(ctx, params_of(ctx), hub.tools(script))
+    assert caught.value.code == "repo_not_found"
+
+
+@pytest.mark.parametrize(
+    ("invoke", "code", "expected"),
+    [
+        pytest.param({}, 0, "succeeded", id="no-codes-zero"),
+        pytest.param({}, 2, "failed", id="no-codes-other"),
+        pytest.param({"exit_codes": {"0": "succeeded", "3": "busy"}}, 3, "busy", id="listed"),
+        pytest.param({"exit_codes": {"0": "succeeded"}}, -9, "failed", id="unlisted"),
+    ],
+)
+def test_outcome_of_maps_exit_codes(invoke: dict[str, Any], code: int, expected: str) -> None:
+    assert outcome_of(invoke, code) == expected
+
+
+# Reading events
+
+
+def test_event_reader_reads_whole_lines_only_until_the_end(tmp_path: Path, hub: Harness) -> None:
+    # Arrange
+    path = tmp_path / "events.jsonl"
+    reader = EventReader(path, "run-1", hub.app.repos.validator().event_problems)
+    first = json.dumps(event("run.started", "run-1"))
+    second = json.dumps(event("log", "run-1", message="hi"))
+
+    # Act
+    missing = reader.read()
+    path.write_text(f"{first}\n\n{second[:10]}", encoding="utf-8")
+    partial = reader.read()
+    path.write_text(f"{first}\n\n{second}", encoding="utf-8")
+    still_partial = reader.read()
+    final = reader.read(final=True)
+
+    # Assert
+    assert (missing.events, missing.problems) == ([], [])
+    assert [e["event"] for e in partial.events] == ["run.started"]
+    assert still_partial.events == []
+    assert [e["event"] for e in final.events] == ["log"]
+    assert reader.line_number == 3
+
+
+# Progress store
+
+
+def test_store_get_unknown_run_is_none(hub: Harness) -> None:
+    assert hub.store.get("run-nope") is None
+
+
+def test_store_start_again_clears_the_last_attempt(hub: Harness) -> None:
+    # Arrange
+    ctx = hub.context()
+    run_id = ctx.run.run_id
+    store = hub.store
+    store.start(run_id, attempt=1, repo="Tool-Repo", task="make", argv=["a"])
+    store.apply(run_id, [event("item.started", run_id, item={"id": "i", "name": "I"}, message="one")])
+
+    # Act
+    store.start(run_id, attempt=2, repo="Tool-Repo", task="make", argv=["b"])
+    progress = store.get(run_id)
+
+    # Assert
+    assert progress is not None
+    assert (progress.attempt, progress.argv, progress.items, progress.logs) == (2, ["b"], [], [])
+    assert progress.describe() == "no progress yet"
+
+
+def test_store_records_errors_and_limits_logs(hub: Harness) -> None:
+    # Arrange
+    ctx = hub.context()
+    run_id = ctx.run.run_id
+    store = hub.store
+    store.start(run_id, attempt=1, repo="Tool-Repo", task="make", argv=[])
+    failed = {"id": "i", "name": "I", "status": "failed"}
+
+    # Act
+    store.apply(run_id, [])
+    store.apply(
+        run_id,
+        [
+            event("item.finished", run_id, item=failed, error={"message": "quota"}, progress={"done": 1, "total": 4}),
+            event("run.finished", run_id, outcome="failed", error={"message": "gave up"}),
+        ],
+    )
+    store.log(run_id, "info", "last")
+    progress = store.get(run_id, log_limit=2)
+
+    # Assert
+    assert progress is not None
+    assert progress.describe() == "1/4 done"
+    assert [(i.status, i.started_at, i.error_message) for i in progress.items] == [("failed", None, "quota")]
+    assert [(log.level, log.source, log.message) for log in progress.logs] == [
+        ("error", "app", "gave up"),
+        ("info", "hub", "last"),
+    ]

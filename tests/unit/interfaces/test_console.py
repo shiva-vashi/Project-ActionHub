@@ -7,7 +7,7 @@ import pytest
 
 from helpers.app import clear_app_environment, make_config_dir
 from helpers.engine import build_registry
-from helpers.repos import manifest, repo_entry, write_contract_dir, write_repo
+from helpers.repos import manifest, onboard_tool_repo, repo_entry, write_contract_dir, write_repo
 from project_action_hub import tasks
 from project_action_hub.core.tasking import EXIT_BUSY, EXIT_CANCELLED, EXIT_FAILED, EXIT_OK, RunRecord, RunStatus
 from project_action_hub.interfaces import console
@@ -263,6 +263,98 @@ def test_show_prints_details_and_steps(config_dir: Path, capsys: pytest.CaptureF
     assert "step 1 find succeeded" in text
     assert "tracking" in text
     assert [s["name"] for s in shown["steps"]] == ["find", "count", "write"]
+
+
+def test_run_repo_queues_a_repo_task_run(config_dir: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    # Arrange
+    onboard_tool_repo(config_dir.parent)
+
+    # Act
+    code = cli(config_dir, "run-repo", "Tool-Repo", "make", "-p", "count=2", "--dry-run", "--priority", "3")
+
+    # Assert
+    assert code == EXIT_OK
+    assert "(Tool-Repo make)" in capsys.readouterr().out
+    queued = runs_json(config_dir, capsys, "queue")
+    assert [(r["task"], r["params"], r["dry_run"], r["priority"]) for r in queued] == [
+        ("repo-task", {"repo": "Tool-Repo", "task": "make", "inputs": {"count": 2}}, True, 3)
+    ]
+
+
+def test_run_repo_now_runs_the_command_and_show_prints_its_progress(
+    config_dir: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Arrange
+    onboard_tool_repo(config_dir.parent)
+
+    # Act
+    code = cli(config_dir, "run-repo", "Tool-Repo", "make", "--params", '{"count": 2}', "--now")
+    out = capsys.readouterr().out
+    run_id = out.split("Queued ")[1].split()[0]
+    cli(config_dir, "show", run_id)
+    text = capsys.readouterr().out
+    cli(config_dir, "show", run_id, "--json")
+    shown = json.loads(capsys.readouterr().out)
+
+    # Assert
+    assert code == EXIT_OK
+    assert "progress: 2/2 done" in out
+    assert "repo      Tool-Repo make (attempt 1) outcome=succeeded exit=0" in text
+    assert "item succeeded Item 1 (item-1)" in text
+    assert "INFO    dry_run=False" in text
+    assert shown["progress"]["done"] == 2
+    assert [i["item_id"] for i in shown["progress"]["items"]] == ["item-0", "item-1"]
+
+
+def test_run_repo_now_failing_task_exits_failed(config_dir: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    # Arrange
+    onboard_tool_repo(config_dir.parent)
+
+    # Act
+    code = cli(config_dir, "run-repo", "Tool-Repo", "make", "-p", "count=1", "-p", "code=5", "--now")
+
+    # Assert
+    assert code == EXIT_FAILED
+    assert "[repo_invalid_input] Tool-Repo make exited with code 5" in capsys.readouterr().out
+
+
+def test_run_repo_wait_without_worker_is_busy(config_dir: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    # Arrange
+    onboard_tool_repo(config_dir.parent)
+
+    # Act
+    code = cli(config_dir, "run-repo", "Tool-Repo", "hello", "--wait", "--timeout", "0.1")
+
+    # Assert
+    assert code == EXIT_BUSY
+    assert "still queued after 0.1 s" in capsys.readouterr().out
+
+
+def test_run_repo_bad_request_prints_one_error_line(config_dir: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    # Arrange
+    onboard_tool_repo(config_dir.parent)
+
+    # Act
+    bad_input = cli(config_dir, "run-repo", "Tool-Repo", "make", "-p", "count=x")
+    both = cli(config_dir, "run-repo", "Tool-Repo", "make", "--now", "--wait")
+
+    # Assert
+    assert bad_input == EXIT_FAILED
+    assert both == 2
+    err = capsys.readouterr().err
+    assert "Error: Invalid inputs for Tool-Repo make: count: 'x' is not of type 'integer'" in err
+    assert "choose --now or --wait" in err
+
+
+def test_show_word_count_run_has_no_progress(config_dir: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    # Arrange
+    run_id = queued_id(config_dir, capsys)
+
+    # Act
+    cli(config_dir, "show", run_id, "--json")
+
+    # Assert
+    assert json.loads(capsys.readouterr().out)["progress"] is None
 
 
 def test_runs_lists_history_with_filters(config_dir: Path, capsys: pytest.CaptureFixture[str]) -> None:

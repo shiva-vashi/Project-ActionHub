@@ -67,6 +67,10 @@ These make a repository unusable:
 A broken `repos.json` or a missing `validate.py` stops the whole load. A reload that fails keeps the repositories
 loaded before it.
 
+Each load also copies every usable manifest to `<metadata_dir>/manifests/<repo>.json`, and removes the copies of
+repositories that are no longer usable or listed. A run uses that copy, not the file in the repository, so a manifest
+changed in the repository takes effect at the next reload.
+
 Run `project-action-hub repos` to see what ActionHub reads. It exits `1` when any repository is unusable:
 
 ```text
@@ -211,6 +215,43 @@ An example run that makes one video:
 
 Events are best effort. The **exit code decides** how a run ended, through the manifest's `invoke.exit_codes`. A run
 killed before `run.finished` still ends by its exit code.
+
+## Running a repository task
+
+Queue a run with `project-action-hub run-repo REPO TASK -p key=value ...` (see
+[Running the app](../operations/running.md#console)). Before anything is stored, ActionHub checks that the repository
+is usable, the task exists, the inputs fit the task's `inputs` schema (types, enums, ranges) and `build_argv`, and a
+dry run is asked only of a task with `supports_dry_run`.
+
+A worker then runs it in its own process:
+
+1. It reads the repository's manifest copy and builds the command line with `validate.py`'s `build_argv`.
+2. For an `exclusive` task, it waits for the repository's run lock.
+3. It starts the command in `invoke.cwd` (which must stay inside the repository), never through a shell. The command
+   gets ActionHub's environment without ActionHub's own settings (`APP_ENV`, `APP_CONFIG_DIR`, `APP_SECRETS_FILE`
+   and `APP__*`), plus `ACTIONHUB_RUN_ID` and `ACTIONHUB_EVENTS_FILE`. Its output goes to `stdout.txt` and
+   `stderr.txt`, and its events to `events.jsonl`, all in the run's output folder (`<output_dir>/<run_id>/`).
+4. While it runs, ActionHub reads each new whole line of the events file and checks it with `event_problems`. A line
+   that breaks the contract, or carries another run's ID, is skipped and logged as a warning on the run's page.
+5. A cancel, or the run's timeout (`tasks.timeout_seconds`), kills the command and every process it started.
+6. The exit code goes through `invoke.exit_codes`. A code not listed means `failed`; a manifest without `exit_codes`
+   means `succeeded` for `0`.
+
+| Outcome | The run |
+|---|---|
+| `succeeded` | succeeds. Its result holds `repo`, `task`, `exit_code`, `outcome`, `done` and `total`, and for a `prints_only` task the command's `output` (up to 64 KiB) |
+| `cancelled` | is cancelled |
+| `busy` | is retried while attempts are left (error code `repo_busy`), else fails |
+| `failed`, `crashed`, `invalid_input` | fails with error code `repo_failed`, `repo_crashed` or `repo_invalid_input`, and the end of the command's standard error |
+| timeout | is retried while attempts are left, else fails with error code `timeout` |
+
+Inputs that no longer fit the manifest copy fail the run with `repo_invalid_input`. A missing program or working
+folder fails it with `repo_not_found`.
+
+The run's progress is kept in the database (see [Tasks](../operations/tasks.md#tables)): `done` and `total` from the
+latest `progress`, every item with its status and error, the `run.finished` outcome, and a log line for every event
+message and error. `project-action-hub show RUN_ID` prints it, and `tasks.repo_progress()` returns it for the web
+pages. A new attempt starts its progress afresh.
 
 ## Versions
 

@@ -67,8 +67,8 @@ def test_tasks_lists_each_task_with_its_input_schema(tmp_path: Path) -> None:
     body = client(tmp_path)[0].get("/tasks").json()
 
     # Assert
-    assert [t["name"] for t in body] == ["word-count"]
-    assert "pattern" in body[0]["params"]["properties"]
+    assert [t["name"] for t in body] == ["repo-task", "word-count"]
+    assert "pattern" in body[1]["params"]["properties"]
 
 
 def test_submit_queues_a_run_under_the_request_s_tracking_id(tmp_path: Path) -> None:

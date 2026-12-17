@@ -1,0 +1,82 @@
+"""Tests for services.commands: running a program without a shell, watching it, and stopping it."""
+
+import os
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+from project_action_hub.services.commands import Command, ProcessRunner, ProgramNotFoundError, find_program
+
+
+def python_command(tmp_path: Path, code: str) -> Command:
+    return Command(
+        argv=[sys.executable, "-c", code],
+        cwd=tmp_path,
+        env={**os.environ, "GREETING": "hi"},
+        stdout=tmp_path / "out.txt",
+        stderr=tmp_path / "err.txt",
+    )
+
+
+def test_run_writes_output_files_and_returns_the_exit_code(tmp_path: Path) -> None:
+    # Arrange
+    code = "import os, sys; print(os.getcwd(), os.environ['GREETING']); print('bad', file=sys.stderr); sys.exit(3)"
+    command = python_command(tmp_path, code)
+
+    # Act
+    result = ProcessRunner(poll_seconds=0.01).run(command, lambda: None)
+
+    # Assert
+    assert (result.exit_code, result.stopped) == (3, None)
+    assert command.stdout.read_text(encoding="utf-8").strip() == f"{tmp_path} hi"
+    assert command.stderr.read_text(encoding="utf-8").strip() == "bad"
+
+
+def test_run_stops_the_program_when_watch_gives_a_reason(tmp_path: Path) -> None:
+    # Arrange
+    command = python_command(tmp_path, "import time; time.sleep(60)")
+    calls: list[float] = []
+
+    def watch() -> str | None:
+        calls.append(time.monotonic())
+        return "cancelled" if len(calls) >= 3 else None
+
+    # Act
+    started = time.monotonic()
+    result = ProcessRunner(poll_seconds=0.01).run(command, watch)
+
+    # Assert
+    assert result.stopped == "cancelled"
+    assert result.exit_code != 0
+    assert time.monotonic() - started < 30
+
+
+def test_run_program_missing_from_path_raises(tmp_path: Path) -> None:
+    # Arrange
+    command = Command(
+        argv=["no-such-program-xyz"],
+        cwd=tmp_path,
+        env={"PATH": str(tmp_path)},
+        stdout=tmp_path / "out.txt",
+        stderr=tmp_path / "err.txt",
+    )
+
+    # Act / Assert
+    with pytest.raises(ProgramNotFoundError, match="no-such-program-xyz"):
+        ProcessRunner().run(command, lambda: None)
+
+
+def test_find_program_keeps_a_path_and_searches_path_for_a_name() -> None:
+    # Arrange
+    folder = str(Path(sys.executable).parent)
+    name = Path(sys.executable).stem
+
+    # Act
+    as_given = find_program(sys.executable, {})
+    found = find_program(name, {"PATH": folder})
+
+    # Assert
+    assert as_given == sys.executable
+    assert Path(found).parent == Path(folder)

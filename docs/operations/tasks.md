@@ -1,6 +1,6 @@
 ---
 title: Tasks
-last_updated: 2026-12-12
+last_updated: 2026-12-17
 ---
 
 # Tasks
@@ -46,6 +46,7 @@ happens asynchronously, within milliseconds of the process ending.
 | `runs/<run_id>.lock` | the run's own process | whether a running run is still alive |
 | `workers/<worker_id>.lock` | a worker while it lives | whether its running runs are orphans |
 | `migrate.lock` | whoever applies schema migrations | that only one process migrates at a time |
+| `repos/<repo>.lock` | a repository task run of an `exclusive` task | that one exclusive task of the repository runs at a time |
 
 ## One process per run
 
@@ -98,9 +99,30 @@ Every hour the worker removes:
 |---|---|
 | `task_runs` | run: task, params, scope, tracking ID, priority, status, attempt, times, worker, PID, exit code, error, result |
 | `task_steps` | step of an attempt: name, status, start and finish times, error |
+| `repo_runs` | repository task run (latest attempt): repository, task, command line, done and total, reported outcome, exit code, outcome |
+| `repo_run_items` | item a repository task run worked on: name, status, times, error |
+| `repo_run_logs` | line for the run's page: the events' messages and errors, and what ActionHub noticed |
+
+The `repo_*` tables come from the `repo_tasks` migrations (`src/project_action_hub/ops/repo_tasks/migrations/`) and
+are deleted with their run.
 
 Migrations are numbered SQL files in `src/project_action_hub/core/db/migrations/`, applied in order at startup; a feature
 with its own tables adds its own folder to `tasks.MIGRATIONS` (see [Adding a task](../template/adding-a-task.md)).
+
+## Repository tasks
+
+Tasks of the onboarded repositories run as the one registered task `repo-task`, whose inputs are
+`{"repo": ..., "task": ..., "inputs": {...}}`. Queue them with `tasks.queue_repo_task()` (the console's `run-repo`),
+which checks the request against the repository's manifest first. They follow the statuses, slots, retries and
+cancelling above, with these differences:
+
+- A repository task takes one slot. Its manifest's `exclusive` takes the repository's run lock instead
+  (`locks/repos/<repo>.lock`): the run waits for it, checking for a cancel and its timeout meanwhile.
+- `repo-task` turns the worker's own timeout off: the run enforces `tasks.timeout_seconds` itself, so it can kill the
+  repository's command and every process it started before it ends. A cancel is seen within a fraction of a second
+  and stops the command the same way.
+- How the run ends follows the command's exit code; see
+  [Task contract](../reference/task-contract.md#running-a-repository-task).
 
 ## Declaring a task
 

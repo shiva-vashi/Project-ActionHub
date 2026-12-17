@@ -8,25 +8,86 @@ One broken repository doesn't hide the others: its Repo carries the problems ins
 or a missing validate.py fails the whole load with RepoCatalogError.
 
 reload() reads everything again and swaps the result in at once, so readers on other threads see either the old
-catalog or the new one, never half of each.
+catalog or the new one, never half of each. With a snapshot folder, it also writes each usable repository's manifest
+there (<repo>.json), so a run's own process uses the copy the catalog checked, not whatever the repository holds by
+then; a repository that is no longer usable or listed loses its copy.
 """
 
+import hashlib
 import importlib.util
 import json
+import os
+import re
 import threading
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from types import ModuleType
 from typing import Any
 
-from project_action_hub.core.clock import Clock, SystemClock
+from project_action_hub.core.clock import Clock, SystemClock, to_iso
 from project_action_hub.core.exceptions import RepoCatalogError, RepoNotFoundError, UnknownTaskError
+from project_action_hub.core.tasking import InvalidRequestError
 
 REPOS_FILE = "repos.json"
 VALIDATOR_FILE = "validate.py"
 VALIDATOR_MODULE = "actionhub_contract_validate"
+SNAPSHOT_SUFFIX = ".json"
+UNSAFE_FILE_CHARACTERS = re.compile(r"[^A-Za-z0-9._-]")
+
+
+class ContractValidator:
+    """The contract's validate.py, with types: its checks, and how it builds a task's command line."""
+
+    def __init__(self, module: ModuleType) -> None:
+        self._module = module
+
+    def repos_problems(self, document: object) -> list[str]:
+        problems: list[str] = self._module.repos_problems(document)
+        return problems
+
+    def manifest_problems(self, manifest: object) -> list[str]:
+        problems: list[str] = self._module.manifest_problems(manifest)
+        return problems
+
+    def event_problems(self, lines: Sequence[str]) -> list[str]:
+        problems: list[str] = self._module.event_problems(lines)
+        return problems
+
+    def input_problems(self, schema: Mapping[str, Any], inputs: Mapping[str, Any]) -> list[str]:
+        """Every way `inputs` break a task's inputs schema (types, enums, ranges), one line each. Uses the
+        jsonschema package the contract's validate.py imports."""
+        validator = self._module.Draft202012Validator(dict(schema), format_checker=self._module.FormatChecker())
+        problems = []
+        for error in sorted(validator.iter_errors(dict(inputs)), key=lambda e: list(e.absolute_path)):
+            location = "/".join(str(p) for p in error.absolute_path)
+            problems.append(f"{location}: {error.message}" if location else str(error.message))
+        return problems
+
+    def build_argv(
+        self, manifest: Mapping[str, Any], task: str, inputs: Mapping[str, Any], *, dry_run: bool
+    ) -> list[str]:
+        """The command line for `task` with `inputs`. Raises InvalidRequestError when they don't fit the task."""
+        try:
+            argv: list[str] = self._module.build_argv(manifest, task, inputs, dry_run=dry_run)
+        except self._module.ContractError as exc:
+            raise InvalidRequestError(str(exc)) from exc
+        return argv
+
+
+def load_validator(contract_dir: Path) -> ContractValidator:
+    """Import the contract's validate.py from `contract_dir`. Raises RepoCatalogError when it's missing or broken."""
+    path = contract_dir / VALIDATOR_FILE
+    spec = importlib.util.spec_from_file_location(VALIDATOR_MODULE, path)
+    if spec is None or spec.loader is None or not path.is_file():
+        raise RepoCatalogError(f"The contract validator {path} is missing (hub.contract_dir)")
+    module = importlib.util.module_from_spec(spec)
+    try:
+        spec.loader.exec_module(module)
+    except Exception as exc:
+        raise RepoCatalogError(f"The contract validator {path} can't be loaded: {exc}") from exc
+    return ContractValidator(module)
 
 
 @dataclass(frozen=True)
@@ -83,13 +144,72 @@ class CatalogSnapshot:
     loaded_at: datetime
 
 
+@dataclass(frozen=True)
+class ManifestSnapshot:
+    """The copy of a usable repository's manifest written on the catalog's last load."""
+
+    name: str
+    path: Path
+    manifest: Mapping[str, Any]
+    taken_at: str
+
+
+def safe_file_name(name: str) -> str:
+    """A repository's name as a file name: unchanged when it's safe, else made safe and told apart by a hash."""
+    safe = UNSAFE_FILE_CHARACTERS.sub("_", name)
+    if safe != name:
+        safe += "-" + hashlib.sha256(name.encode("utf-8")).hexdigest()[:8]
+    return safe
+
+
+def snapshot_file(folder: Path, name: str) -> Path:
+    """Where the manifest copy of the repository `name` lives."""
+    return folder / f"{safe_file_name(name)}{SNAPSHOT_SUFFIX}"
+
+
+def write_snapshots(folder: Path, repos: Sequence[Repo], taken_at: datetime) -> None:
+    """Write the manifest of every usable repository to `folder`, and remove every other copy there."""
+    folder.mkdir(parents=True, exist_ok=True)
+    kept: set[Path] = set()
+    for repo in repos:
+        if repo.manifest is None:
+            continue
+        target = snapshot_file(folder, repo.name)
+        document = {"name": repo.name, "path": str(repo.path), "manifest": repo.manifest, "taken_at": to_iso(taken_at)}
+        temporary = target.with_suffix(f".{os.getpid()}.tmp")
+        temporary.write_text(json.dumps(document, indent=2), encoding="utf-8")
+        temporary.replace(target)
+        kept.add(target)
+    for stale in folder.glob(f"*{SNAPSHOT_SUFFIX}"):
+        if stale not in kept:
+            stale.unlink(missing_ok=True)
+
+
+def read_snapshot(folder: Path, name: str) -> ManifestSnapshot:
+    """The manifest copy of the repository `name`. Raises RepoNotFoundError when there's none: the repository isn't
+    onboarded, or its manifest couldn't be used on the catalog's last load."""
+    path = snapshot_file(folder, name)
+    try:
+        document = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        raise RepoNotFoundError(
+            f"No usable manifest of {name!r} was saved ({path}); check `repos` and reload the catalog"
+        ) from None
+    except (OSError, ValueError) as exc:
+        raise RepoCatalogError(f"The manifest copy {path} can't be read: {exc}") from exc
+    return ManifestSnapshot(
+        name=document["name"], path=Path(document["path"]), manifest=document["manifest"], taken_at=document["taken_at"]
+    )
+
+
 class RepoCatalog:
-    def __init__(self, contract_dir: Path, *, clock: Clock | None = None) -> None:
+    def __init__(self, contract_dir: Path, *, clock: Clock | None = None, snapshot_dir: Path | None = None) -> None:
         self.contract_dir = contract_dir
+        self.snapshot_dir = snapshot_dir
         self._clock = clock or SystemClock()
         self._lock = threading.Lock()
         self._snapshot: CatalogSnapshot | None = None
-        self._validator: ModuleType | None = None
+        self._validator: ContractValidator | None = None
 
     def repos(self) -> tuple[Repo, ...]:
         """Every onboarded repository, in repos.json order. Loads the catalog on first use."""
@@ -109,47 +229,44 @@ class RepoCatalog:
 
     def reload(self) -> CatalogSnapshot:
         """Read repos.json and every repository's manifest again. Raises RepoCatalogError, keeping the previous
-        catalog, when repos.json or the validator is broken."""
+        catalog, when repos.json or the validator is broken, or the manifest copies can't be written."""
         with self._lock:
-            validator = self._load_validator()
+            validator = self.validator()
             entries = self._read_repos(validator)
             snapshot = CatalogSnapshot(
                 repos=tuple(_load_repo(entry, validator) for entry in entries),
                 loaded_at=self._clock.now(),
             )
+            if self.snapshot_dir is not None:
+                try:
+                    write_snapshots(self.snapshot_dir, snapshot.repos, snapshot.loaded_at)
+                except OSError as exc:
+                    raise RepoCatalogError(
+                        f"The manifest copies in {self.snapshot_dir} can't be written: {exc}"
+                    ) from exc
             self._snapshot = snapshot
             return snapshot
 
-    def _load_validator(self) -> ModuleType:
+    def validator(self) -> ContractValidator:
         """The contract's validate.py, imported from the contract folder once."""
-        if self._validator is not None:
-            return self._validator
-        path = self.contract_dir / VALIDATOR_FILE
-        spec = importlib.util.spec_from_file_location(VALIDATOR_MODULE, path)
-        if spec is None or spec.loader is None or not path.is_file():
-            raise RepoCatalogError(f"The contract validator {path} is missing (hub.contract_dir)")
-        module = importlib.util.module_from_spec(spec)
-        try:
-            spec.loader.exec_module(module)
-        except Exception as exc:
-            raise RepoCatalogError(f"The contract validator {path} can't be loaded: {exc}") from exc
-        self._validator = module
-        return module
+        if self._validator is None:
+            self._validator = load_validator(self.contract_dir)
+        return self._validator
 
-    def _read_repos(self, validator: ModuleType) -> list[Mapping[str, Any]]:
+    def _read_repos(self, validator: ContractValidator) -> list[Mapping[str, Any]]:
         path = self.contract_dir / REPOS_FILE
         try:
             document = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError) as exc:
             raise RepoCatalogError(f"{path} can't be read: {exc}") from exc
-        problems: list[str] = validator.repos_problems(document)
+        problems = validator.repos_problems(document)
         if problems:
             raise RepoCatalogError(f"{path} breaks the contract: {'; '.join(problems)}")
         entries: list[Mapping[str, Any]] = document["repos"]
         return entries
 
 
-def _load_repo(entry: Mapping[str, Any], validator: ModuleType) -> Repo:
+def _load_repo(entry: Mapping[str, Any], validator: ContractValidator) -> Repo:
     """One repository from its repos.json entry. Every reason its manifest can't be used goes in `problems`."""
     root = Path(entry["path"])
     manifest_path = root / entry["manifest"]
@@ -176,7 +293,7 @@ def _load_repo(entry: Mapping[str, Any], validator: ModuleType) -> Repo:
         return broken(f"{manifest_path} doesn't exist")
     except (OSError, ValueError) as exc:
         return broken(f"{manifest_path} can't be read: {exc}")
-    problems: list[str] = validator.manifest_problems(manifest)
+    problems = validator.manifest_problems(manifest)
     if not problems and manifest["app"]["name"] != entry["name"]:
         problems.append(f"app.name is {manifest['app']['name']!r}, but repos.json names it {entry['name']!r}")
     if problems:

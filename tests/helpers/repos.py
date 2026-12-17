@@ -7,6 +7,7 @@ the tests check manifests exactly as ActionHub does.
 import copy
 import json
 import shutil
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -86,3 +87,108 @@ def write_repo(folder: Path, document: object, manifest_file: str = "task-manife
     text = document if isinstance(document, str) else json.dumps(document)
     (folder / manifest_file).write_text(text, encoding="utf-8")
     return folder
+
+
+# A tiny repository whose command line is a Python script, for running tasks for real. It writes progress events
+# to ACTIONHUB_EVENTS_FILE when that's set, prints to standard output and error, sleeps, and exits with a given code.
+TOOL_SCRIPT = """
+import argparse, json, os, sys, time
+
+parser = argparse.ArgumentParser()
+parser.add_argument("action")
+parser.add_argument("count", nargs="?", type=int, default=0)
+parser.add_argument("--code", type=int, default=0)
+parser.add_argument("--sleep", type=float, default=0)
+parser.add_argument("--bad-events", action="store_true")
+parser.add_argument("--dry-run", action="store_true")
+args = parser.parse_args()
+events = os.environ.get("ACTIONHUB_EVENTS_FILE")
+run_id = os.environ.get("ACTIONHUB_RUN_ID", "")
+
+
+def emit(event, **fields):
+    if events:
+        line = {"schema_version": "1", "time": "2026-12-17T06:00:00+05:30", "run_id": run_id, "event": event}
+        with open(events, "a", encoding="utf-8") as file:
+            file.write(json.dumps({**line, **fields}) + "\\n")
+
+
+if args.action == "hello":
+    print(f"hello from {os.getcwd()}; APP_ENV={os.environ.get('APP_ENV', '-')}")
+    sys.exit(0)
+emit("run.started")
+if args.bad_events and events:
+    with open(events, "a", encoding="utf-8") as file:
+        file.write("not json\\n")
+    emit("log", message="from another run", run_id="another-run")
+for number in range(args.count):
+    item = {"id": f"item-{number}", "name": f"Item {number}"}
+    emit("item.started", item=item)
+    emit("item.finished", item={**item, "status": "succeeded"}, progress={"done": number + 1, "total": args.count})
+emit("log", message=f"dry_run={args.dry_run}")
+time.sleep(args.sleep)
+if args.code:
+    print("something broke", file=sys.stderr)
+emit("run.finished", outcome="succeeded" if args.code == 0 else "failed")
+sys.exit(args.code)
+"""
+
+TOOL_EXIT_CODES = {"0": "succeeded", "3": "busy", "4": "cancelled", "5": "invalid_input"}
+
+
+def tool_manifest(name: str = "Tool-Repo") -> dict[str, Any]:
+    """The manifest of the tool repository: `make` (exclusive, with a dry run) and `hello` (prints only)."""
+    return {
+        "schema_version": "1",
+        "app": {"name": name, "description": "A tool for tests."},
+        "invoke": {
+            "command": [sys.executable, "tool.py"],
+            "dry_run_args": ["--dry-run"],
+            "exit_codes": dict(TOOL_EXIT_CODES),
+        },
+        "tasks": [
+            {
+                "name": "make",
+                "description": "Make some items",
+                "argv": ["make", "{count}"],
+                "inputs": {
+                    "type": "object",
+                    "required": ["count"],
+                    "properties": {
+                        "count": {"type": "integer", "minimum": 0, "description": "How many items"},
+                        "code": {"type": "integer", "description": "Exit code", "x-cli": {"flag": "--code"}},
+                        "sleep": {"type": "number", "description": "Seconds to sleep", "x-cli": {"flag": "--sleep"}},
+                        "bad_events": {
+                            "type": "boolean",
+                            "description": "Write broken event lines",
+                            "x-cli": {"flag": "--bad-events", "kind": "switch"},
+                        },
+                    },
+                },
+                "exclusive": True,
+                "supports_dry_run": True,
+            },
+            {
+                "name": "hello",
+                "description": "Say hello",
+                "argv": ["hello"],
+                "inputs": {"type": "object", "properties": {}},
+                "prints_only": True,
+            },
+        ],
+    }
+
+
+def write_tool_repo(folder: Path, name: str = "Tool-Repo") -> Path:
+    """The tool repository at `folder`: its manifest and tool.py. Returns the folder."""
+    write_repo(folder, tool_manifest(name))
+    (folder / "tool.py").write_text(TOOL_SCRIPT, encoding="utf-8")
+    return folder
+
+
+def onboard_tool_repo(project_dir: Path, name: str = "Tool-Repo") -> Path:
+    """The tool repository in `project_dir`/repos, listed in `project_dir`/contract (hub.contract_dir's default).
+    Returns the repository's folder."""
+    root = write_tool_repo(project_dir / "repos" / name, name)
+    write_contract_dir(project_dir / "contract", [repo_entry(root, name)])
+    return root

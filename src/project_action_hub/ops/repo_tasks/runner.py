@@ -1,0 +1,250 @@
+"""Running one task of an onboarded repository through its command line, as the task contract defines.
+
+run_repo_task() runs inside a run's own process. It builds the command line from the manifest copy the catalog saved,
+starts it in the repository (never through a shell) with ACTIONHUB_RUN_ID and ACTIONHUB_EVENTS_FILE set, records the
+progress events as they arrive, and maps the exit code through the manifest's invoke.exit_codes to the run's end:
+
+    succeeded                       the run succeeds; its result says what ran and how far it got
+    cancelled                       the run is cancelled
+    busy                            retried while attempts are left (the app's own run lock was taken)
+    failed, crashed, invalid_input  the run fails with error code repo_<outcome>
+
+An exclusive task first takes the repository's run lock, so two exclusive tasks of one repository never run together.
+The run's timeout (tasks.timeout_seconds) and a cancel kill the command and every process it started.
+"""
+
+import time
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from project_action_hub.core.config.loader import (
+    CONFIG_DIR_VARIABLE,
+    ENVIRONMENT_VARIABLE,
+    OVERRIDE_PREFIX,
+    SECRETS_FILE_VARIABLE,
+)
+from project_action_hub.core.exceptions import AppError, TaskCancelledError
+from project_action_hub.core.logging import CLASSIFIER
+from project_action_hub.core.logging.errors import Classification
+from project_action_hub.core.tasking import InvalidRequestError, TaskContext
+from project_action_hub.core.tasking.locks import FileLock
+from project_action_hub.ops.repo_tasks.events import EventReader
+from project_action_hub.ops.repo_tasks.store import RepoRunProgress, RepoRunStore
+from project_action_hub.services.commands import Command, CommandRunner
+from project_action_hub.services.repos import ContractValidator, ManifestSnapshot, safe_file_name
+
+RUN_ID_VARIABLE = "ACTIONHUB_RUN_ID"
+EVENTS_FILE_VARIABLE = "ACTIONHUB_EVENTS_FILE"
+EVENTS_FILE, STDOUT_FILE, STDERR_FILE = "events.jsonl", "stdout.txt", "stderr.txt"
+OUTPUT_LIMIT = 64 * 1024  # characters of a prints_only task's output kept in the result
+STDERR_TAIL = 500  # characters of standard error quoted in a failed run's error
+LOCK_POLL_SECONDS = 0.5
+CANCELLED, TIMEOUT = "cancelled", "timeout"
+SUCCEEDED, BUSY, FAILED = "succeeded", "busy", "failed"
+# ActionHub's own settings: a repository made from the same template would read them as its own.
+HUB_VARIABLES = frozenset({CONFIG_DIR_VARIABLE, ENVIRONMENT_VARIABLE, SECRETS_FILE_VARIABLE})
+
+
+class RepoTaskParams(BaseModel):
+    """The inputs of the repo-task task: which repository task to run, and its own inputs."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    repo: str = Field(min_length=1)
+    task: str = Field(min_length=1)
+    inputs: dict[str, Any] = Field(default_factory=dict)
+
+
+class RepoRunError(AppError):
+    """A repository task run that ended badly, with a stable error code and whether a retry may help."""
+
+    def __init__(self, code: str, message: str, *, retryable: bool = False) -> None:
+        super().__init__(message)
+        self.code = code
+        self.retryable = retryable
+
+
+def classify(exc: BaseException) -> Classification | None:
+    return (exc.code, exc.retryable) if isinstance(exc, RepoRunError) else None
+
+
+CLASSIFIER.register(classify)
+
+
+@dataclass(frozen=True)
+class RepoRunTools:
+    """What a run needs besides its context: the manifest copy, the contract, how to run a program, and where
+    progress and locks go."""
+
+    snapshot: ManifestSnapshot
+    contract: ContractValidator
+    runner: CommandRunner
+    store: RepoRunStore
+    locks_dir: Path  # the repositories' run locks: <locks_dir>/<repo>.lock
+    timeout_seconds: float  # 0: no limit
+    environ: Mapping[str, str]
+    monotonic: Callable[[], float] = time.monotonic
+
+
+def run_repo_task(ctx: TaskContext, params: RepoTaskParams, tools: RepoRunTools) -> dict[str, Any]:
+    """Run the repository task. Returns the run's result; raises RepoRunError, TimeoutError or TaskCancelledError."""
+    manifest = tools.snapshot.manifest
+    task = _task(manifest, params)
+    problems = tools.contract.input_problems(task["inputs"], params.inputs)
+    if problems:
+        raise RepoRunError("repo_invalid_input", f"Invalid inputs for {params.task}: {'; '.join(problems)}")
+    try:
+        argv = tools.contract.build_argv(manifest, params.task, params.inputs, dry_run=ctx.dry_run)
+    except InvalidRequestError as exc:
+        raise RepoRunError("repo_invalid_input", str(exc)) from exc
+    invoke = manifest["invoke"]
+    cwd = _working_folder(tools.snapshot.path, invoke.get("cwd", "."))
+    events = ctx.output_dir / EVENTS_FILE
+    events.unlink(missing_ok=True)
+    run_id = ctx.run.run_id
+    tools.store.start(run_id, attempt=ctx.run.attempt, repo=params.repo, task=params.task, argv=argv)
+    command = Command(
+        argv=argv,
+        cwd=cwd,
+        env=repo_environment(tools.environ, run_id=run_id, events_file=events),
+        stdout=ctx.output_dir / STDOUT_FILE,
+        stderr=ctx.output_dir / STDERR_FILE,
+    )
+    deadline = tools.monotonic() + tools.timeout_seconds if tools.timeout_seconds else None
+    lock = FileLock(tools.locks_dir / f"{safe_file_name(params.repo)}.lock")
+    with ctx.step("run"):
+        try:
+            if task.get("exclusive"):
+                _take_run_lock(ctx, tools, lock, deadline, params.repo)
+            exit_code = _run(ctx, tools, command, events, deadline)
+        finally:
+            lock.release()
+    outcome = outcome_of(invoke, exit_code)
+    tools.store.finish(run_id, exit_code=exit_code, outcome=outcome)
+    return _ended(params, task, command, exit_code, outcome, tools.store.get(run_id, log_limit=0))
+
+
+def _task(manifest: Mapping[str, Any], params: RepoTaskParams) -> Mapping[str, Any]:
+    for task in manifest["tasks"]:
+        if task["name"] == params.task:
+            found: Mapping[str, Any] = task
+            return found
+    raise RepoRunError("repo_invalid_input", f"{params.repo} has no task {params.task!r}")
+
+
+def _working_folder(root: Path, cwd: str) -> Path:
+    folder = (root / cwd).resolve()
+    if not folder.is_relative_to(root.resolve()):
+        raise RepoRunError("repo_invalid_input", f"invoke.cwd {cwd!r} is outside the repository")
+    if not folder.is_dir():
+        raise RepoRunError("repo_not_found", f"The folder {folder} doesn't exist")
+    return folder
+
+
+def repo_environment(environ: Mapping[str, str], *, run_id: str, events_file: Path) -> dict[str, str]:
+    """The command's environment: ActionHub's own, without its settings, plus the run's ID and events file."""
+    env = {
+        name: value
+        for name, value in environ.items()
+        if name.upper() not in HUB_VARIABLES and not name.upper().startswith(OVERRIDE_PREFIX)
+    }
+    env[RUN_ID_VARIABLE] = run_id
+    env[EVENTS_FILE_VARIABLE] = str(events_file)
+    return env
+
+
+def _take_run_lock(ctx: TaskContext, tools: RepoRunTools, lock: FileLock, deadline: float | None, repo: str) -> None:
+    """Wait for the repository's run lock, checking for a cancel and the timeout meanwhile."""
+    waiting = False
+    while not lock.try_acquire():
+        if not waiting:
+            tools.store.log(ctx.run.run_id, "info", f"Waiting for {repo}'s run lock: another exclusive task is running")
+            waiting = True
+        ctx.check_cancelled()
+        if deadline is not None and tools.monotonic() >= deadline:
+            raise TimeoutError(f"Still waiting for {repo}'s run lock after the {tools.timeout_seconds:g} s timeout")
+        time.sleep(LOCK_POLL_SECONDS)
+
+
+def _run(ctx: TaskContext, tools: RepoRunTools, command: Command, events: Path, deadline: float | None) -> int:
+    """Run the command to its end, recording its events. Raises TaskCancelledError or TimeoutError when it was
+    stopped."""
+    run_id = ctx.run.run_id
+    reader = EventReader(events, run_id, tools.contract.event_problems)
+
+    def record(*, final: bool = False) -> None:
+        batch = reader.read(final=final)
+        tools.store.apply(run_id, batch.events)
+        for problem in batch.problems:
+            tools.store.log(run_id, "warning", problem)
+
+    def watch() -> str | None:
+        record()
+        if ctx.store.is_cancel_requested(run_id):
+            return CANCELLED
+        if deadline is not None and tools.monotonic() >= deadline:
+            return TIMEOUT
+        return None
+
+    try:
+        result = tools.runner.run(command, watch)
+    except FileNotFoundError as exc:
+        raise RepoRunError("repo_not_found", f"Couldn't start {command.argv[0]}: {exc}") from exc
+    finally:
+        record(final=True)
+    if result.stopped == CANCELLED:
+        tools.store.finish(run_id, exit_code=result.exit_code, outcome=CANCELLED)
+        raise TaskCancelledError(f"Run {run_id} was cancelled; its command was stopped")
+    if result.stopped == TIMEOUT:
+        tools.store.finish(run_id, exit_code=result.exit_code, outcome=FAILED)
+        raise TimeoutError(f"Stopped after the {tools.timeout_seconds:g} s timeout")
+    return result.exit_code
+
+
+def outcome_of(invoke: Mapping[str, Any], exit_code: int) -> str:
+    """What the exit code means, by invoke.exit_codes: a code not listed means failed. Without exit_codes, 0 means
+    succeeded."""
+    codes: Mapping[str, str] = invoke.get("exit_codes") or {"0": SUCCEEDED}
+    return codes.get(str(exit_code), FAILED)
+
+
+def _ended(  # noqa: PLR0913, PLR0917 - everything the run's end is decided from
+    params: RepoTaskParams,
+    task: Mapping[str, Any],
+    command: Command,
+    exit_code: int,
+    outcome: str,
+    progress: RepoRunProgress | None,
+) -> dict[str, Any]:
+    """The run's result when it succeeded; otherwise raise what its outcome means."""
+    what = f"{params.repo} {params.task}"
+    if outcome == SUCCEEDED:
+        result: dict[str, Any] = {
+            "repo": params.repo,
+            "task": params.task,
+            "exit_code": exit_code,
+            "outcome": outcome,
+            "done": progress.done if progress else None,
+            "total": progress.total if progress else None,
+        }
+        if task.get("prints_only"):
+            result["output"] = _read_text(command.stdout)[:OUTPUT_LIMIT]
+        return result
+    if outcome == CANCELLED:
+        raise TaskCancelledError(f"{what} exited with code {exit_code}: cancelled")
+    message = f"{what} exited with code {exit_code} ({outcome})"
+    stderr = _read_text(command.stderr).strip()
+    if stderr:
+        message += f": {stderr[-STDERR_TAIL:]}"
+    raise RepoRunError(f"repo_{outcome}", message, retryable=outcome == BUSY)
+
+
+def _read_text(path: Path) -> str:
+    try:
+        return path.read_text(encoding="utf-8", errors="replace")
+    except FileNotFoundError:
+        return ""

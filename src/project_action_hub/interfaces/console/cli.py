@@ -6,6 +6,7 @@ line on stderr and exit 1; `run --now` and `run --wait` exit with the run's code
 
 import dataclasses
 import json
+import shlex
 import signal
 import threading
 from collections.abc import Sequence
@@ -27,10 +28,12 @@ from project_action_hub.core.tasking import (
     RunStatus,
     StepRecord,
 )
+from project_action_hub.ops.repo_tasks import RepoRunProgress
 
 PROG_NAME = "project-action-hub"
 SOURCE = "console"
 QUIET = "WARNING"  # console level for commands whose output is their result
+SHOW_LOG_LINES = 20  # a repository task run's latest log lines that `show` prints
 
 cli = typer.Typer(name=PROG_NAME, no_args_is_help=True, add_completion=False, help=__doc__.split("\n")[0])
 config_cli = typer.Typer(no_args_is_help=True, help="Show the config.")
@@ -182,6 +185,40 @@ def run(  # noqa: PLR0913, PLR0917 - typer passes one parameter per option
     return max(codes)
 
 
+@cli.command("run-repo")
+def run_repo(  # noqa: PLR0913, PLR0917 - typer passes one parameter per option
+    ctx: typer.Context,
+    repo: Annotated[str, typer.Argument(help="Repository name (see `repos`)")],
+    task: Annotated[str, typer.Argument(help="The repository's task name (see `repos`)")],
+    param: Annotated[
+        list[str] | None, typer.Option("--param", "-p", help="An input as key=value; the value is JSON when it parses")
+    ] = None,
+    params_json: Annotated[str | None, typer.Option("--params", help="Inputs as a JSON object")] = None,
+    priority: Annotated[int | None, typer.Option(help="Higher runs first (default: 0)")] = None,
+    dry_run: Annotated[bool, typer.Option("--dry-run", help="Run the task's dry run: it changes nothing")] = False,
+    now: Annotated[bool, typer.Option("--now", help="Run it in this process now instead of by a worker")] = False,
+    wait: Annotated[bool, typer.Option("--wait", help="Wait for a worker to finish it")] = False,
+    timeout: Annotated[float | None, typer.Option(help="With --wait: stop waiting after this many seconds")] = None,
+) -> int:
+    """Queue a run of an onboarded repository's TASK; with --now or --wait, also see it through."""
+    if now and wait:
+        raise typer.BadParameter("choose --now or --wait, not both")
+    values = parse_params(params_json, param or [])
+    opts = _options(ctx)
+    app = opts.open(console_level=None if now else QUIET)
+    record = tasks.queue_repo_task(
+        app, repo, task, values, ctx=opts.log(), priority=priority, dry_run=dry_run, source=SOURCE
+    )
+    typer.echo(f"Queued {record.run_id} ({repo} {task})")
+    if not (now or wait):
+        return EXIT_OK
+    code = _see_through(app, record.run_id, now=now, timeout=timeout)
+    progress = tasks.repo_progress(app, record.run_id, log_limit=0)
+    if progress is not None:
+        typer.echo(f"progress: {progress.describe()}")
+    return code
+
+
 def _see_through(app: tasks.App, run_id: str, *, now: bool, timeout: float | None) -> int:
     if now:
         code = tasks.run_here(app, run_id)
@@ -257,12 +294,21 @@ def show(
     run_id: Annotated[str, typer.Argument(help="Run ID")],
     as_json: Annotated[bool, typer.Option("--json", help="Print JSON")] = False,
 ) -> None:
-    """Show one run and its steps."""
+    """Show one run and its steps, and for a repository task, how far it got."""
     app = _options(ctx).open()
     record = app.queue.get(run_id)
     steps = app.queue.steps(run_id)
+    progress = tasks.repo_progress(app, run_id)
     if as_json:
-        typer.echo(_json({**dataclasses.asdict(record), "steps": [dataclasses.asdict(s) for s in steps]}))
+        typer.echo(
+            _json(
+                {
+                    **dataclasses.asdict(record),
+                    "steps": [dataclasses.asdict(s) for s in steps],
+                    "progress": None if progress is None else dataclasses.asdict(progress),
+                }
+            )
+        )
         return
     typer.echo(record.describe())
     for label, value in (
@@ -279,6 +325,20 @@ def show(
             typer.echo(f"  {label:<9} {value}")
     for step in steps:
         typer.echo(f"  step {_step_line(step)}")
+    if progress is not None:
+        _print_progress(progress)
+
+
+def _print_progress(progress: RepoRunProgress) -> None:
+    outcome = f" outcome={progress.outcome} exit={progress.exit_code}" if progress.outcome else ""
+    typer.echo(f"  repo      {progress.repo} {progress.task} (attempt {progress.attempt}){outcome}")
+    typer.echo(f"  command   {shlex.join(progress.argv)}")
+    typer.echo(f"  progress  {progress.describe()}")
+    for item in progress.items:
+        error = f": {item.error_message}" if item.error_message else ""
+        typer.echo(f"  item {item.status:<9} {item.name} ({item.item_id}){error}")
+    for log in progress.logs[-SHOW_LOG_LINES:]:
+        typer.echo(f"  log  {log.time} {log.level.upper():<7} {log.message}")
 
 
 def _step_line(step: StepRecord) -> str:

@@ -8,7 +8,14 @@ import pytest
 from helpers.clock import FakeClock
 from helpers.repos import manifest, repo_entry, write_contract_dir, write_repo, write_repos
 from project_action_hub.core.exceptions import RepoCatalogError, RepoNotFoundError, UnknownTaskError
-from project_action_hub.services.repos import RepoCatalog
+from project_action_hub.core.tasking import InvalidRequestError
+from project_action_hub.services.repos import (
+    RepoCatalog,
+    load_validator,
+    read_snapshot,
+    safe_file_name,
+    snapshot_file,
+)
 
 
 @pytest.fixture
@@ -233,3 +240,119 @@ def test_reload_validator_that_fails_to_import_raises(contract_dir: Path) -> Non
     # Act / Assert
     with pytest.raises(RepoCatalogError, match="can't be loaded: broken"):
         RepoCatalog(contract_dir).reload()
+
+
+# Manifest copies
+
+
+def test_reload_saves_each_usable_manifest_and_removes_stale_copies(contract_dir: Path, tmp_path: Path) -> None:
+    # Arrange
+    snapshots = tmp_path / "manifests"
+    good = write_repo(tmp_path / "video-maker", manifest())
+    broken = write_repo(tmp_path / "broken", "not json")
+    write_repos(contract_dir, [repo_entry(good), repo_entry(broken, name="Broken")])
+    stale = write_repo(snapshots, "{}", manifest_file="Gone.json") / "Gone.json"
+    catalog = RepoCatalog(contract_dir, clock=FakeClock(), snapshot_dir=snapshots)
+
+    # Act
+    catalog.reload()
+    saved = read_snapshot(snapshots, "Video-Maker")
+
+    # Assert
+    assert saved.manifest == manifest()
+    assert saved.path == good
+    assert saved.taken_at == "2026-12-12T10:00:00.000+00:00"
+    assert not stale.exists()
+    with pytest.raises(RepoNotFoundError, match="No usable manifest of 'Broken'"):
+        read_snapshot(snapshots, "Broken")
+
+
+def test_reload_keeps_the_copy_fixed_until_the_next_reload(contract_dir: Path, tmp_path: Path) -> None:
+    # Arrange
+    snapshots = tmp_path / "manifests"
+    root = write_repo(tmp_path / "video-maker", manifest())
+    write_repos(contract_dir, [repo_entry(root)])
+    catalog = RepoCatalog(contract_dir, snapshot_dir=snapshots)
+    catalog.reload()
+    changed = manifest()
+    changed["app"]["description"] = "Changed."
+    write_repo(root, changed)
+
+    # Act
+    before = read_snapshot(snapshots, "Video-Maker").manifest["app"]["description"]
+    catalog.reload()
+    after = read_snapshot(snapshots, "Video-Maker").manifest["app"]["description"]
+
+    # Assert
+    assert (before, after) == ("Makes and uploads videos.", "Changed.")
+
+
+def test_reload_copies_that_cant_be_written_raise(contract_dir: Path, tmp_path: Path) -> None:
+    # Arrange: a file where the folder should be
+    blocker = tmp_path / "manifests"
+    blocker.write_text("", encoding="utf-8")
+    catalog = RepoCatalog(contract_dir, snapshot_dir=blocker)
+
+    # Act / Assert
+    with pytest.raises(RepoCatalogError, match="manifest copies"):
+        catalog.reload()
+
+
+def test_read_snapshot_unreadable_copy_raises(tmp_path: Path) -> None:
+    # Arrange
+    snapshot_file(tmp_path, "Video-Maker").write_text("not json", encoding="utf-8")
+
+    # Act / Assert
+    with pytest.raises(RepoCatalogError, match="can't be read"):
+        read_snapshot(tmp_path, "Video-Maker")
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        pytest.param("Video-Maker", "Video-Maker", id="safe"),
+        pytest.param("my repo/x", "my_repo_x-", id="unsafe"),
+    ],
+)
+def test_safe_file_name_keeps_safe_names_and_hashes_others(name: str, expected: str) -> None:
+    # Act
+    safe = safe_file_name(name)
+
+    # Assert
+    assert safe.startswith(expected)
+    assert (safe == name) == (expected == name)
+
+
+# The contract's checks
+
+
+def test_validator_input_problems_names_each_bad_input(contract_dir: Path) -> None:
+    # Arrange
+    validator = load_validator(contract_dir)
+    schema = {
+        "type": "object",
+        "required": ["name"],
+        "properties": {"name": {"type": "string"}, "count": {"type": "integer", "minimum": 1}},
+    }
+
+    # Act
+    problems = validator.input_problems(schema, {"count": 0})
+
+    # Assert
+    assert problems == ["'name' is a required property", "count: 0 is less than the minimum of 1"]
+
+
+def test_validator_build_argv_places_inputs_and_refuses_bad_ones(contract_dir: Path) -> None:
+    # Arrange
+    validator = load_validator(contract_dir)
+
+    # Act
+    argv = validator.build_argv(manifest(), "create-playlist", {"name": "Temples", "tone": "calm"}, dry_run=True)
+
+    # Assert
+    assert argv == [
+        *("uv", "run", "python", "main.py"),
+        *("--create-playlist", "Temples", "--tone", "calm", "--dry-run"),
+    ]
+    with pytest.raises(InvalidRequestError, match="create-playlist needs name"):
+        validator.build_argv(manifest(), "create-playlist", {}, dry_run=False)

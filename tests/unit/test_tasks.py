@@ -10,12 +10,20 @@ import pytest
 
 from helpers.app import make_app, make_config_dir
 from helpers.engine import build_registry
+from helpers.repos import onboard_tool_repo, repo_entry, write_contract_dir, write_repo
 from project_action_hub import tasks
+from project_action_hub.core.exceptions import RepoNotFoundError, UnknownTaskError
 from project_action_hub.core.logging import LogContext, shutdown_logging
-from project_action_hub.core.tasking import EXIT_BUSY, EXIT_OK, RunStatus
+from project_action_hub.core.tasking import EXIT_BUSY, EXIT_OK, InvalidRequestError, RunStatus
 from project_action_hub.core.tasking.locks import release_all
 
 CTX = LogContext.start("trk-tasks")
+
+
+def test_registry_declares_repo_task_without_its_own_timeout() -> None:
+    spec = tasks.REGISTRY.get("repo-task")
+    assert spec.supports_dry_run
+    assert (spec.exclusive, spec.timeout_seconds) == (False, 0)
 
 
 def test_registry_declares_word_count() -> None:
@@ -179,3 +187,60 @@ def test_run_worker_starts_each_run_in_its_own_process(tmp_path: Path) -> None:
 def test_open_app_custom_registry_is_used(tmp_path: Path) -> None:
     app = make_app(tmp_path, registry=build_registry())
     assert app.engine.registry.find("echo") is not None
+
+
+# Repository tasks
+
+
+def test_queue_repo_task_queues_a_repo_task_run(tmp_path: Path) -> None:
+    # Arrange
+    onboard_tool_repo(tmp_path)
+    app = make_app(tmp_path)
+
+    # Act
+    run = tasks.queue_repo_task(app, "Tool-Repo", "make", {"count": 2}, ctx=CTX, dry_run=True, priority=4, source="t")
+
+    # Assert
+    assert (run.task, run.status, run.dry_run, run.priority, run.exclusive) == (
+        "repo-task",
+        RunStatus.QUEUED,
+        True,
+        4,
+        False,
+    )
+    assert run.params == {"repo": "Tool-Repo", "task": "make", "inputs": {"count": 2}}
+    assert (app.config.paths.metadata_dir / "manifests" / "Tool-Repo.json").is_file()
+    assert tasks.repo_progress(app, run.run_id) is None  # not started
+
+
+@pytest.mark.parametrize(
+    ("repo", "task", "inputs", "dry_run", "error", "message"),
+    [
+        pytest.param("Nope", "make", {}, False, RepoNotFoundError, "No onboarded repository 'Nope'", id="no-repo"),
+        pytest.param("Tool-Repo", "nope", {}, False, UnknownTaskError, "has no task 'nope'", id="no-task"),
+        pytest.param("Tool-Repo", "make", {"count": -1}, False, InvalidRequestError, "less than the minimum", id="bad"),
+        pytest.param("Tool-Repo", "hello", {}, True, InvalidRequestError, "hello has no dry run", id="no-dry-run"),
+    ],
+)
+def test_queue_repo_task_bad_request_raises_and_queues_nothing(  # noqa: PLR0913, PLR0917 - one per parameter
+    tmp_path: Path, repo: str, task: str, inputs: dict[str, object], dry_run: bool, error: type[Exception], message: str
+) -> None:
+    # Arrange
+    onboard_tool_repo(tmp_path)
+    app = make_app(tmp_path)
+
+    # Act / Assert
+    with pytest.raises(error, match=message):
+        tasks.queue_repo_task(app, repo, task, inputs, ctx=CTX, dry_run=dry_run)
+    assert app.queue.queued() == []
+
+
+def test_queue_repo_task_unusable_manifest_raises(tmp_path: Path) -> None:
+    # Arrange
+    root = write_repo(tmp_path / "broken", "not json")
+    write_contract_dir(tmp_path / "contract", [repo_entry(root, "Broken")])
+    app = make_app(tmp_path)
+
+    # Act / Assert
+    with pytest.raises(InvalidRequestError, match="Broken's manifest can't be used"):
+        tasks.queue_repo_task(app, "Broken", "make", ctx=CTX)

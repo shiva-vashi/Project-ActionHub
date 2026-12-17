@@ -20,3 +20,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Setting `hub.contract_dir`: the folder holding the task contract, default `contract`
   ([Configuration](docs/reference/configuration.md#hub)).
 - Dependency `jsonschema`, which the contract's `validate.py` needs.
+- ActionHub runs the onboarded repositories' tasks through their command line: the task `repo-task` builds the
+  command with the contract's `build_argv`, runs it in the repository without a shell, with `ACTIONHUB_RUN_ID` and
+  `ACTIONHUB_EVENTS_FILE` set, and maps its exit code through the manifest's `exit_codes`. A cancel or the timeout
+  kills the command and every process it started, and an `exclusive` task takes the repository's run lock
+  ([Task contract](docs/reference/task-contract.md#running-a-repository-task)).
+- Each catalog load copies the usable manifests to `<metadata_dir>/manifests/`, and runs use that copy
+  ([Task contract](docs/reference/task-contract.md#how-actionhub-reads-the-repositories)).
+- A repository task run's progress events are checked and stored: done and total, items and log lines, in the new
+  tables `repo_runs`, `repo_run_items` and `repo_run_logs` ([Tasks](docs/operations/tasks.md#tables)).
+- Console command `run-repo REPO TASK [-p key=value ...] [--dry-run] [--now | --wait]`, and `show` prints a
+  repository task run's progress ([Running the app](docs/operations/running.md#console)).

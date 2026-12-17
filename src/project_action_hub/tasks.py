@@ -4,7 +4,8 @@ Declare a task with @REGISTRY.task(...): its name, its inputs (a pydantic model)
 wires services to an ops feature; the work itself lives in ops/.
 
 The interfaces never touch the engine directly: they call open_app() and then the App's queue, run_here(),
-wait_for(), run_worker() or backup_database(). The App's repos lists the onboarded repositories and their tasks.
+wait_for(), run_worker() or backup_database(). The App's repos lists the onboarded repositories and their tasks;
+queue_repo_task() queues a run of one of them (the repo-task task) and repo_progress() reads how far it got.
 """
 
 import os
@@ -20,7 +21,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from project_action_hub.bootstrap import build_repo_catalog, build_services
+from project_action_hub.bootstrap import (
+    build_repo_catalog,
+    build_repo_run_store,
+    build_repo_run_tools,
+    build_services,
+)
 from project_action_hub.core.clock import Clock
 from project_action_hub.core.config import LoadedConfig, load_config
 from project_action_hub.core.config.loader import CONFIG_DIR_VARIABLE, ENVIRONMENT_VARIABLE
@@ -30,6 +36,7 @@ from project_action_hub.core.tasking import (
     EXIT_BUSY,
     Dispatcher,
     Engine,
+    InvalidRequestError,
     RunRecord,
     SubprocessLauncher,
     TaskContext,
@@ -39,6 +46,8 @@ from project_action_hub.core.tasking import (
     open_engine,
 )
 from project_action_hub.core.tasking.locks import FileLock
+from project_action_hub.ops import repo_tasks
+from project_action_hub.ops.repo_tasks import RepoRunProgress, RepoTaskParams, run_repo_task
 from project_action_hub.ops.reports import WordCountParams, run_word_count
 from project_action_hub.services.repos import RepoCatalog
 
@@ -46,7 +55,9 @@ REGISTRY = TaskRegistry()
 
 # Schema changes of features that keep their own tables, applied after the core's when the engine opens:
 #     MigrationSource("<feature>", files("project_action_hub.ops.<feature>") / "migrations")
-MIGRATIONS: tuple[MigrationSource, ...] = ()
+MIGRATIONS: tuple[MigrationSource, ...] = (repo_tasks.MIGRATIONS,)
+
+REPO_TASK = "repo-task"
 
 RUN_CLAIMED_COMMAND = "run-claimed"
 WORKER_LOCK_WAIT_SECONDS = 5.0
@@ -60,6 +71,20 @@ WORKER_LOCK_WAIT_SECONDS = 5.0
 )
 def word_count(ctx: TaskContext, params: WordCountParams) -> dict[str, Any]:
     return run_word_count(ctx, build_services(ctx.config).files, params)
+
+
+# One task runs every onboarded repository's tasks: the registry is fixed when a process starts, while the catalog
+# changes on reload. Its own timeout is off (0): the run enforces tasks.timeout_seconds itself, so it can stop the
+# repository's command along with its own process.
+@REGISTRY.task(
+    REPO_TASK,
+    params=RepoTaskParams,
+    help="Run a task of an onboarded repository (queue it with run-repo)",
+    supports_dry_run=True,
+    timeout_seconds=0,
+)
+def repo_task(ctx: TaskContext, params: RepoTaskParams) -> dict[str, Any]:
+    return run_repo_task(ctx, params, build_repo_run_tools(ctx, params.repo))
 
 
 # Running the app
@@ -106,6 +131,38 @@ def open_app(  # noqa: PLR0913 - every option is a keyword with a default
             console_level=console_level,
         )
     return App(config=config, engine=engine, queue=TaskQueue(engine), repos=build_repo_catalog(config, clock=clock))
+
+
+def queue_repo_task(  # noqa: PLR0913 - one keyword per request option
+    app: App,
+    repo: str,
+    task: str,
+    inputs: Mapping[str, Any] | None = None,
+    *,
+    ctx: LogContext,
+    priority: int | None = None,
+    dry_run: bool = False,
+    source: str = "",
+) -> RunRecord:
+    """Queue a run of the onboarded repository `repo`'s task `task`. Raises RepoNotFoundError, UnknownTaskError or
+    InvalidRequestError; nothing is stored then."""
+    entry = app.repos.get(repo)
+    if entry.manifest is None:
+        raise InvalidRequestError(f"{repo}'s manifest can't be used: {'; '.join(entry.problems)}")
+    spec = entry.task(task)
+    values = dict(inputs or {})
+    contract = app.repos.validator()
+    problems = contract.input_problems(spec.inputs, values)
+    if problems:
+        raise InvalidRequestError(f"Invalid inputs for {repo} {task}: {'; '.join(problems)}")
+    contract.build_argv(entry.manifest, task, values, dry_run=dry_run)
+    params = {"repo": repo, "task": task, "inputs": values}
+    return app.queue.submit(REPO_TASK, params, ctx=ctx, priority=priority, dry_run=dry_run, source=source)
+
+
+def repo_progress(app: App, run_id: str, *, log_limit: int | None = None) -> RepoRunProgress | None:
+    """How far a repository task run got, or None for any other run, or one that hasn't started."""
+    return build_repo_run_store(app.config, clock=app.engine.clock).get(run_id, log_limit=log_limit)
 
 
 def run_here(app: App, run_id: str) -> int:
