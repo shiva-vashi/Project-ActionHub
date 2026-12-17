@@ -96,7 +96,7 @@ JSON over HTTP; FastAPI's docs are at `/docs`.
 
 `project-action-hub web` serves a portal with a sidebar (the pages, and each onboarded repository with a green or red
 dot) and a light and a dark theme. It follows the system's theme until you pick one with the button at the foot of the
-sidebar; the choice is kept in the browser.
+sidebar; the choice is kept in the browser. A click anywhere on a repository's or a task's card opens it.
 
 | Page | Shows |
 |---|---|

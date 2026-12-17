@@ -64,6 +64,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Fixed
 
+- A click anywhere on a repository's or a task's card in the web UI opens it; before, only the card's title was a
+  link, so clicking the rest of a task card never reached its form ([Running the app](docs/operations/running.md#web-ui)).
 - A repository task run's progress log keeps the events file's order: a warning about a skipped events line now sits
   where that line was, not after the rest of its batch
   ([Task contract](docs/reference/task-contract.md#running-a-repository-task)).
