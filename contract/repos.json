@@ -63,6 +63,33 @@
         "tests/test_actionhub_contract.py"
       ],
       "onboarded": "2026-12-17"
+    },
+    {
+      "name": "Metrics-Nest",
+      "path": "D:/Work/Orgs/shiva-vashi/Metrics-Nest",
+      "manifest": "task-manifest.json",
+      "generate": [
+        "python",
+        "-m",
+        "tools.tasks",
+        "--write-task-manifest"
+      ],
+      "test": [
+        "uv",
+        "run",
+        "--no-project",
+        "--with",
+        "pytest",
+        "--with",
+        "jsonschema",
+        "--with",
+        "rfc3339-validator",
+        "python",
+        "-m",
+        "pytest",
+        "tests/test_actionhub_contract.py"
+      ],
+      "onboarded": "2026-12-17"
     }
   ]
 }
