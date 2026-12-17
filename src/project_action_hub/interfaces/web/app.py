@@ -1,45 +1,117 @@
-"""The web UI: the queue and recent runs, a form to queue a run, and a page per run with its steps, a cancel button
-and a priority form.
+"""The web UI: the onboarded repositories, a form per repository task, the queue and recent runs, and a page per
+run with its steps, live progress for a repository task, a cancel button and a priority form.
+
+    /                                the repositories, one card each; POST /repos/reload reads the catalog again
+    /repos/<repo>                    a repository's tasks, by category
+    /repos/<repo>/tasks/<task>       a task's form, made from its inputs schema; POST queues a run
+    /runs                            running, queued and recent runs, and a form to queue any registered task
+    /runs/<run_id>                   one run; /runs/<run_id>/progress is its progress panel, which the page polls
 
 Forms post back to the same origin only: a POST whose Origin (or Referer) isn't one of server.allowed_hosts is
 refused, so another site can't make the browser queue or cancel runs.
 """
 
 import json
+from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Any
 from urllib.parse import quote, urlsplit
 
 from fastapi import Depends, FastAPI, Form, HTTPException, Request, status
+from fastapi.params import Depends as Dependency
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
+from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from starlette.concurrency import run_in_threadpool
 
 from project_action_hub import __version__, tasks
-from project_action_hub.core.exceptions import AppError, InvalidRunStateError, RunNotFoundError, UnknownTaskError
-from project_action_hub.core.tasking import InvalidRequestError, RunStatus
+from project_action_hub.core.exceptions import (
+    AppError,
+    InvalidRunStateError,
+    RepoCatalogError,
+    RepoNotFoundError,
+    RunNotFoundError,
+    UnknownTaskError,
+)
+from project_action_hub.core.tasking import InvalidRequestError, RunRecord, RunStatus
 from project_action_hub.interfaces.http import add_common_middleware, request_log
+from project_action_hub.interfaces.web.forms import fields_for, parse_inputs
+from project_action_hub.services.repos import Repo, RepoTask
 
 SOURCE = "web"
 TEMPLATES = Path(__file__).parent / "templates"
+STATIC = Path(__file__).parent / "static"
 RECENT = 25
+PROGRESS_LOG_LINES = 200  # a run's latest log lines its page shows
+OTHER = "Other"  # the group of tasks without a category
 ERROR_STATUS: dict[type[AppError], int] = {
     UnknownTaskError: status.HTTP_404_NOT_FOUND,
     RunNotFoundError: status.HTTP_404_NOT_FOUND,
+    RepoNotFoundError: status.HTTP_404_NOT_FOUND,
     InvalidRunStateError: status.HTTP_409_CONFLICT,
     InvalidRequestError: status.HTTP_422_UNPROCESSABLE_CONTENT,
+    RepoCatalogError: status.HTTP_503_SERVICE_UNAVAILABLE,
 }
+
+
+@dataclass(frozen=True)
+class Pages:
+    """Renders the UI's pages: every one gets the app's name, the request's tracking ID and the sidebar."""
+
+    app: tasks.App
+    templates: Jinja2Templates
+
+    def page(self, request: Request, name: str, code: int = status.HTTP_200_OK, **values: Any) -> HTMLResponse:
+        try:
+            sidebar, catalog_error = self.app.repos.repos(), ""
+        except RepoCatalogError as exc:  # every page still renders; the sidebar says why it has no repositories
+            sidebar, catalog_error = (), str(exc)
+        context = {
+            "app_name": self.app.config.settings.app.name,
+            "environment": self.app.config.environment.value,
+            "tracking_id": request_log(request).tracking_id,
+            "sidebar_repos": sidebar,
+            "catalog_error": catalog_error,
+            "section": "runs" if name in ("runs.html", "run.html") else "repos",
+            **values,
+        }
+        return self.templates.TemplateResponse(request, name, context, status_code=code)
+
+    def task_form(  # noqa: PLR0913 - everything the form shows
+        self,
+        request: Request,
+        repo: Repo,
+        task: RepoTask,
+        *,
+        values: dict[str, str] | None = None,
+        dry_run: bool = False,
+        error: str = "",
+        code: int = status.HTTP_200_OK,
+    ) -> HTMLResponse:
+        return self.page(
+            request,
+            "task.html",
+            code,
+            repo=repo,
+            task=task,
+            fields=fields_for(task.inputs),
+            values=values or {},
+            dry_run=dry_run,
+            error=error,
+        )
 
 
 def create_app(app: tasks.App) -> FastAPI:
     server = app.config.settings.server
     web = FastAPI(title=f"{app.config.settings.app.name}", version=__version__, docs_url=None, redoc_url=None)
     add_common_middleware(web, server, operation="web.request")
+    web.mount("/static", StaticFiles(directory=STATIC), name="static")
     templates = Jinja2Templates(directory=TEMPLATES)
-    common = {"app_name": app.config.settings.app.name, "environment": app.config.environment.value}
-
-    def page(request: Request, name: str, code: int = status.HTTP_200_OK, **values: Any) -> HTMLResponse:
-        context = {**common, "tracking_id": request_log(request).tracking_id, **values}
-        return templates.TemplateResponse(request, name, context, status_code=code)
+    templates.env.globals["run_title"] = run_title
+    templates.env.globals["run_repo"] = run_repo
+    pages = Pages(app=app, templates=templates)
+    page = pages.page
 
     def same_origin(request: Request) -> None:
         sender = request.headers.get("origin") or request.headers.get("referer") or ""
@@ -51,11 +123,13 @@ def create_app(app: tasks.App) -> FastAPI:
         code = next((code for kind, code in ERROR_STATUS.items() if isinstance(exc, kind)), status.HTTP_400_BAD_REQUEST)
         return page(request, "error.html", code, message=str(exc))
 
-    @web.get("/", response_class=HTMLResponse)
-    def index(request: Request) -> HTMLResponse:
+    add_repo_routes(web, pages, Depends(same_origin))
+
+    @web.get("/runs", response_class=HTMLResponse)
+    def runs_page(request: Request) -> HTMLResponse:
         return page(
             request,
-            "index.html",
+            "runs.html",
             running=app.queue.running(),
             queued=app.queue.queued(),
             recent=[
@@ -74,7 +148,14 @@ def create_app(app: tasks.App) -> FastAPI:
             steps=app.queue.steps(run_id),
             params=json.dumps(record.params, indent=2),
             result=None if record.result is None else json.dumps(record.result, indent=2),
+            progress=tasks.repo_progress(app, run_id, log_limit=PROGRESS_LOG_LINES),
         )
+
+    @web.get("/runs/{run_id}/progress", response_class=HTMLResponse)
+    def progress_panel(request: Request, run_id: str) -> HTMLResponse:
+        record = app.queue.get(run_id)
+        progress = tasks.repo_progress(app, run_id, log_limit=PROGRESS_LOG_LINES)
+        return templates.TemplateResponse(request, "_progress.html", {"run": record, "progress": progress})
 
     @web.post("/runs", dependencies=[Depends(same_origin)])
     def submit(  # noqa: PLR0913, PLR0917 - FastAPI passes one parameter per form field
@@ -117,6 +198,84 @@ def create_app(app: tasks.App) -> FastAPI:
         return run_redirect(record.run_id)
 
     return web
+
+
+def add_repo_routes(web: FastAPI, pages: Pages, same_origin: Dependency) -> None:
+    """The repositories' pages: the cards, the reload button, a repository's tasks and each task's form."""
+    app, page = pages.app, pages.page
+
+    @web.get("/", response_class=HTMLResponse)
+    def index(request: Request) -> HTMLResponse:
+        repos = app.repos.repos()
+        return page(request, "index.html", repos=repos, loaded_at=app.repos.snapshot().loaded_at)
+
+    @web.post("/repos/reload", dependencies=[same_origin])
+    def reload(request: Request) -> Response:
+        snapshot = app.repos.reload()
+        request_log(request).info(f"Reloaded {len(snapshot.repos)} repositories", "web.repos.reload")
+        return RedirectResponse("/", status.HTTP_303_SEE_OTHER)
+
+    @web.get("/repos/{name}", response_class=HTMLResponse)
+    def repo_page(request: Request, name: str) -> HTMLResponse:
+        repo = app.repos.get(name)
+        return page(request, "repo.html", repo=repo, groups=by_category(repo.tasks))
+
+    @web.get("/repos/{name}/tasks/{task_name}", response_class=HTMLResponse)
+    def task_page(request: Request, name: str, task_name: str) -> HTMLResponse:
+        repo = app.repos.get(name)
+        return pages.task_form(request, repo, repo.task(task_name))
+
+    @web.post("/repos/{name}/tasks/{task_name}", dependencies=[same_origin])
+    async def queue_task(request: Request, name: str, task_name: str) -> Response:
+        repo = app.repos.get(name)
+        task = repo.task(task_name)
+        posted = await request.form()
+        values = {key: value for key, value in posted.items() if isinstance(value, str)}
+        dry_run = values.pop("dry_run", "") == "true"
+        try:
+            inputs = parse_inputs(fields_for(task.inputs), values)
+            record = await run_in_threadpool(
+                tasks.queue_repo_task,
+                app,
+                repo.name,
+                task.name,
+                inputs,
+                ctx=request_log(request),
+                dry_run=dry_run,
+                source=SOURCE,
+            )
+        except InvalidRequestError as exc:  # show the form again, with what was entered
+            return pages.task_form(
+                request,
+                repo,
+                task,
+                values=values,
+                dry_run=dry_run,
+                error=str(exc),
+                code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            )
+        return run_redirect(record.run_id)
+
+
+def by_category(repo_tasks: Sequence[RepoTask]) -> list[tuple[str, list[RepoTask]]]:
+    """The tasks grouped by category, the categories by name, then the tasks without one under OTHER."""
+    groups: dict[str, list[RepoTask]] = {}
+    for task in repo_tasks:
+        groups.setdefault(task.category or OTHER, []).append(task)
+    return sorted(groups.items(), key=lambda group: (group[0] == OTHER, group[0].lower()))
+
+
+def run_repo(run: RunRecord) -> tuple[str, str] | None:
+    """(repository, task) of a repository task run, else None."""
+    if run.task != tasks.REPO_TASK:
+        return None
+    return str(run.params.get("repo", "")), str(run.params.get("task", ""))
+
+
+def run_title(run: RunRecord) -> str:
+    """What a run ran: the task, or for a repository task run, the repository and its task."""
+    repo = run_repo(run)
+    return f"{repo[0]} · {repo[1]}" if repo else run.task
 
 
 def run_redirect(run_id: str) -> RedirectResponse:

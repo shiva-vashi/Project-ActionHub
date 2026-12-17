@@ -1,7 +1,23 @@
 {% extends "base.html" %}
-{% block title %}{{ run.task }} {{ run.run_id }} · {{ app_name }}{% endblock %}
+{% block head %}{% if run_repo(run) and not run.finished %}<noscript><meta http-equiv="refresh" content="5"></noscript>{% endif %}{% endblock %}
+{% block title %}{{ run_title(run) }} {{ run.run_id }} · {{ app_name }}{% endblock %}
 {% block content %}
-<h2>{{ run.task }} <span class="status {{ run.status }}">{{ run.status }}</span></h2>
+{% set repo = run_repo(run) %}
+<div class="crumbs"><a href="/runs">Runs</a>{% if repo %} · <a href="/repos/{{ repo[0] | urlencode }}">{{ repo[0] }}</a> › <a href="/repos/{{ repo[0] | urlencode }}/tasks/{{ repo[1] | urlencode }}">{{ repo[1] }}</a>{% endif %}</div>
+<h1>{{ run_title(run) }} <span class="status {{ run.status }}">{{ run.status }}</span></h1>
+<div class="actions">
+{% if not run.finished %}
+<form class="inline" method="post" action="/runs/{{ run.run_id }}/cancel"><button type="submit">Cancel</button></form>
+{% endif %}
+{% if run.status == "queued" %}
+<form class="inline" method="post" action="/runs/{{ run.run_id }}/priority">
+  <input name="priority" type="number" value="{{ run.priority }}" aria-label="Priority" style="width: 6rem">
+  <button type="submit">Set priority</button>
+</form>
+{% endif %}
+</div>
+{% if repo %}{% include "_progress.html" %}{% endif %}
+<h3>Run</h3>
 <table>
   <tr><th>Run</th><td>{{ run.run_id }}</td></tr>
   <tr><th>Tracking</th><td>{{ run.tracking_id }}</td></tr>
@@ -30,13 +46,4 @@
   <tr><td colspan="6">No steps yet</td></tr>
   {% endfor %}
 </table>
-{% if not run.finished %}
-<form class="inline" method="post" action="/runs/{{ run.run_id }}/cancel"><button type="submit">Cancel</button></form>
-{% endif %}
-{% if run.status == "queued" %}
-<form class="inline" method="post" action="/runs/{{ run.run_id }}/priority">
-  <input name="priority" type="number" value="{{ run.priority }}" aria-label="Priority">
-  <button type="submit">Set priority</button>
-</form>
-{% endif %}
 {% endblock %}

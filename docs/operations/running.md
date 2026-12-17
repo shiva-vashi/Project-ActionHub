@@ -90,10 +90,40 @@ JSON over HTTP; FastAPI's docs are at `/docs`.
 
 ## Web UI
 
-`/` shows running, queued and recent runs (it refreshes every 10 s) and a form to queue a run; `/runs/<run_id>`
-shows one run with its steps, a cancel button and a priority form. Forms are accepted only from the UI's own origin
-(`Origin` or `Referer` in `server.allowed_hosts`). The UI has no sign-in, so it only listens on this machine; to
-reach it from elsewhere, put it behind a reverse proxy that authenticates.
+`project-action-hub web` serves a portal with a sidebar (the pages, and each onboarded repository with a green or red
+dot) and a light and a dark theme. It follows the system's theme until you pick one with the button at the foot of the
+sidebar; the choice is kept in the browser.
+
+| Page | Shows |
+|---|---|
+| `/` | a card per onboarded repository: whether its manifest is usable, its task count and its problems. **Reload** reads `repos.json` and the manifests again |
+| `/repos/<repo>` | the repository's tasks, grouped by category (tasks without one under *Other*), with badges for exclusive, dry-run and prints-only tasks |
+| `/repos/<repo>/tasks/<task>` | the task's form, made from its inputs schema (below); **Queue run** queues it and opens its run |
+| `/runs` | running, queued and recent runs (it refreshes every 10 s), and a form to queue any registered task with JSON inputs |
+| `/runs/<run_id>` | one run with its steps, a cancel button and a priority form; for a repository task, its live progress |
+
+A task's form has one field per input, required inputs first and marked `*`:
+
+| Input | Field |
+|---|---|
+| `string` | a text box |
+| `integer`, `number` | a number box, with the input's `minimum` and `maximum` |
+| `boolean` | a check box; one whose default is `true` is a list of *(default)*, `true` and `false` |
+| `array` | a text area, one item per line |
+| any with `enum` | a list of its values |
+
+Each field shows the input's description and default. An optional field left empty is left out, so the app's own
+default applies. The task's `x-rules` show as notes above the form, and a **Dry run** box appears when the task
+supports one. Inputs that don't fit the task show the form again with the reason and what you entered.
+
+A repository task's run page shows its progress: a done/total bar, its items with their status and errors, the
+latest 200 log lines and, once the command has ended, its outcome and exit code. While the run is queued or running
+the page fetches the progress every 2 s (`/runs/<run_id>/progress`), and reloads itself when the run starts or ends;
+without JavaScript it refreshes every 5 s.
+
+Forms are accepted only from the UI's own origin (`Origin` or `Referer` in `server.allowed_hosts`). The UI has no
+sign-in, so it only listens on this machine; to reach it from elsewhere, put it behind a reverse proxy that
+authenticates.
 
 ## Scripts
 

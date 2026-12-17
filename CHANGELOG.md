@@ -31,3 +31,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   tables `repo_runs`, `repo_run_items` and `repo_run_logs` ([Tasks](docs/operations/tasks.md#tables)).
 - Console command `run-repo REPO TASK [-p key=value ...] [--dry-run] [--now | --wait]`, and `show` prints a
   repository task run's progress ([Running the app](docs/operations/running.md#console)).
+- A new web UI: a sidebar layout with a light and a dark theme, a card per onboarded repository with badges and a
+  reload button, a page per repository with its tasks by category, a form per task made from its inputs schema, and
+  live progress on a repository task's run page ([Running the app](docs/operations/running.md#web-ui)).
+
+### Changed
+
+- The web UI's runs page moved from `/` to `/runs`; `/` now lists the onboarded repositories
+  ([Running the app](docs/operations/running.md#web-ui)).

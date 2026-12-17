@@ -1,25 +1,31 @@
 {% extends "base.html" %}
-{% block head %}<meta http-equiv="refresh" content="10">{% endblock %}
+{% block title %}Repositories · {{ app_name }}{% endblock %}
 {% block content %}
-<h2>Running</h2>
-{% with runs = running %}{% include "_runs.html" %}{% endwith %}
-<h2>Queued</h2>
-{% with runs = queued %}{% include "_runs.html" %}{% endwith %}
-<h2>Recent</h2>
-{% with runs = recent %}{% include "_runs.html" %}{% endwith %}
-<h2>Queue a run</h2>
-<form method="post" action="/runs">
-  <label for="task">Task</label>
-  <select id="task" name="task">
-    {% for spec in tasks %}<option value="{{ spec.name }}">{{ spec.name }}: {{ spec.help }}</option>{% endfor %}
-  </select>
-  <label for="params">Inputs (JSON)</label>
-  <textarea id="params" name="params" rows="3">{}</textarea>
-  <label for="scope">Scope</label>
-  <input id="scope" name="scope">
-  <label for="priority">Priority</label>
-  <input id="priority" name="priority" type="number">
-  <label><input type="checkbox" name="dry_run" value="true"> Dry run</label>
-  <p><button type="submit">Queue</button></p>
-</form>
+<div class="page-head">
+  <div>
+    <h1>Repositories</h1>
+    <p class="muted">Every repository onboarded to the task contract, read {{ loaded_at.strftime("%Y-%m-%d %H:%M:%S") }}.</p>
+  </div>
+  <form method="post" action="/repos/reload"><button type="submit">Reload</button></form>
+</div>
+<div class="cards">
+  {% for repo in repos %}
+  <article class="card{% if not repo.ok %} unusable{% endif %}">
+    <h2><a href="/repos/{{ repo.name | urlencode }}">{{ repo.name }}</a></h2>
+    <div class="badges">
+      {% if repo.ok %}<span class="badge ok">Usable</span>{% else %}<span class="badge bad">Unusable</span>{% endif %}
+      <span class="badge">{{ repo.tasks | length }} task{{ "" if repo.tasks | length == 1 else "s" }}</span>
+      {% if repo.problems %}<span class="badge bad">{{ repo.problems | length }} problem{{ "" if repo.problems | length == 1 else "s" }}</span>{% endif %}
+    </div>
+    {% if repo.description %}<p>{{ repo.description }}</p>{% endif %}
+    {% if repo.problems %}
+    <ul class="problems">{% for problem in repo.problems %}<li>{{ problem }}</li>{% endfor %}</ul>
+    {% endif %}
+    <p class="path">{{ repo.path }}</p>
+    <p class="muted">Onboarded {{ repo.onboarded }}</p>
+  </article>
+  {% else %}
+  <p class="muted">No repositories are onboarded yet: add one to <code>repos.json</code> with the actionhub-onboard skill.</p>
+  {% endfor %}
+</div>
 {% endblock %}

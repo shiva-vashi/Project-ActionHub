@@ -6,10 +6,12 @@ import pytest
 from fastapi.testclient import TestClient
 
 from helpers.app import make_app
+from helpers.repos import manifest, onboard_tool_repo, repo_entry, write_contract_dir, write_repo, write_tool_repo
 from project_action_hub import tasks
 from project_action_hub.core.exceptions import ConfigError
 from project_action_hub.core.logging import LogContext
 from project_action_hub.interfaces import web
+from project_action_hub.interfaces.web.app import OTHER, by_category, run_title
 
 SAME_SITE = {"Origin": "http://testserver"}
 
@@ -19,13 +21,19 @@ def client(tmp_path: Path) -> tuple[TestClient, tasks.App]:
     return TestClient(web.create_app(app), follow_redirects=False), app
 
 
-def test_index_shows_the_queue_and_the_form(tmp_path: Path) -> None:
+def repo_client(tmp_path: Path) -> tuple[TestClient, tasks.App]:
+    """A client whose app has the tool repository onboarded."""
+    onboard_tool_repo(tmp_path)
+    return client(tmp_path)
+
+
+def test_runs_page_shows_the_queue_and_the_form(tmp_path: Path) -> None:
     # Arrange
     http, app = client(tmp_path)
     run = app.queue.submit("word-count", ctx=LogContext.start())
 
     # Act
-    response = http.get("/")
+    response = http.get("/runs")
 
     # Assert
     assert response.status_code == 200
@@ -117,3 +125,312 @@ def test_build_listens_on_loopback_only(tmp_path: Path) -> None:
     assert (host, port) == ("127.0.0.1", 8001)
     with pytest.raises(ConfigError, match="only listens on this machine"):
         web.build(remote)
+
+
+# Repositories
+
+
+def test_home_shows_a_card_per_repository_with_its_badges(tmp_path: Path) -> None:
+    # Arrange
+    good = write_tool_repo(tmp_path / "repos" / "Tool-Repo")
+    broken = write_repo(tmp_path / "broken", "not json")
+    write_contract_dir(tmp_path / "contract", [repo_entry(good, "Tool-Repo"), repo_entry(broken, "Broken")])
+    http, _ = client(tmp_path)
+
+    # Act
+    response = http.get("/")
+
+    # Assert
+    assert response.status_code == 200
+    text = response.text
+    assert '<a href="/repos/Tool-Repo">Tool-Repo</a>' in text
+    assert "A tool for tests." in text
+    assert '<span class="badge ok">Usable</span>' in text
+    assert '<span class="badge">2 tasks</span>' in text
+    assert '<span class="badge bad">Unusable</span>' in text
+    assert '<span class="badge bad">1 problem</span>' in text
+    assert "can&#39;t be read" in text
+    assert '<span class="dot bad" aria-hidden="true"></span>Broken' in text
+
+
+def test_home_with_no_repositories_says_so(tmp_path: Path) -> None:
+    # Arrange
+    write_contract_dir(tmp_path / "contract")
+
+    # Act
+    response = client(tmp_path)[0].get("/")
+
+    # Assert
+    assert response.status_code == 200
+    assert "No repositories are onboarded yet" in response.text
+
+
+def test_catalog_that_cant_load_fails_home_but_not_other_pages(tmp_path: Path) -> None:
+    # Arrange: no contract folder
+    http, _ = client(tmp_path)
+
+    # Act
+    home = http.get("/")
+    runs = http.get("/runs")
+
+    # Assert
+    assert home.status_code == 503
+    assert "contract validator" in home.text
+    assert runs.status_code == 200
+    assert "The repositories can't be read" in runs.text
+
+
+def test_reload_reads_the_catalog_again(tmp_path: Path) -> None:
+    # Arrange
+    http, _ = repo_client(tmp_path)
+    http.get("/")
+    changed = manifest("Tool-Repo")
+    changed["app"]["description"] = "Changed on disk."
+    write_repo(tmp_path / "repos" / "Tool-Repo", changed)
+
+    # Act
+    refused = http.post("/repos/reload")
+    before = http.get("/").text
+    reloaded = http.post("/repos/reload", headers=SAME_SITE)
+    after = http.get("/").text
+
+    # Assert
+    assert refused.status_code == 403
+    assert "Changed on disk." not in before
+    assert (reloaded.status_code, reloaded.headers["location"]) == (303, "/")
+    assert "Changed on disk." in after
+
+
+def test_repo_page_groups_tasks_by_category(tmp_path: Path) -> None:
+    # Arrange
+    root = write_repo(tmp_path / "video", manifest())
+    write_contract_dir(tmp_path / "contract", [repo_entry(root)])
+
+    # Act
+    text = client(tmp_path)[0].get("/repos/Video-Maker").text
+
+    # Assert
+    assert text.index("<h2>publishing</h2>") < text.index(f"<h2>{OTHER}</h2>")
+    assert '<a href="/repos/Video-Maker/tasks/create-playlist">create-playlist</a>' in text
+    assert "2 inputs, 1 required" in text
+    assert '<span class="badge warn">exclusive</span>' in text
+    assert '<span class="badge">prints only</span>' in text
+
+
+def test_repo_page_of_unusable_repository_lists_its_problems(tmp_path: Path) -> None:
+    # Arrange
+    broken = write_repo(tmp_path / "broken", "not json")
+    write_contract_dir(tmp_path / "contract", [repo_entry(broken, "Broken")])
+
+    # Act
+    response = client(tmp_path)[0].get("/repos/Broken")
+
+    # Assert
+    assert response.status_code == 200
+    assert "can't be used" in response.text
+    assert "0 tasks" in response.text
+
+
+def test_by_category_sorts_categories_and_puts_other_last(tmp_path: Path) -> None:
+    # Arrange
+    root = write_repo(tmp_path / "video", manifest())
+    write_contract_dir(tmp_path / "contract", [repo_entry(root)])
+    repo = make_app(tmp_path).repos.get("Video-Maker")
+
+    # Act
+    groups = by_category(repo.tasks)
+
+    # Assert
+    assert [(name, [t.name for t in group]) for name, group in groups] == [
+        ("publishing", ["create-playlist"]),
+        (OTHER, ["status"]),
+    ]
+
+
+@pytest.mark.parametrize("path", ["/repos/Nope", "/repos/Tool-Repo/tasks/nope", "/runs/run-nope/progress"])
+def test_unknown_repository_task_or_run_is_not_found(tmp_path: Path, path: str) -> None:
+    # Act
+    response = repo_client(tmp_path)[0].get(path)
+
+    # Assert
+    assert response.status_code == 404
+
+
+# Task forms
+
+
+def test_task_page_shows_a_field_per_input_and_a_dry_run_box(tmp_path: Path) -> None:
+    # Act
+    text = repo_client(tmp_path)[0].get("/repos/Tool-Repo/tasks/make").text
+
+    # Assert
+    assert '<form class="panel" method="post" action="/repos/Tool-Repo/tasks/make">' in text
+    assert 'name="count" type="number" step="1"' in text
+    assert 'min="0"' in text
+    assert 'name="sleep" type="number" step="any"' in text
+    assert 'name="bad_events" type="checkbox" value="true"' in text
+    assert '<span class="required" title="required">*</span>' in text
+    assert 'name="dry_run" value="true"' in text
+
+
+def test_task_page_without_inputs_or_dry_run_says_so(tmp_path: Path) -> None:
+    # Act
+    text = repo_client(tmp_path)[0].get("/repos/Tool-Repo/tasks/hello").text
+
+    # Assert
+    assert "This task takes no inputs." in text
+    assert 'name="dry_run"' not in text
+
+
+def test_task_page_shows_rules_as_notes(tmp_path: Path) -> None:
+    # Arrange
+    root = write_repo(tmp_path / "video", manifest())
+    write_contract_dir(tmp_path / "contract", [repo_entry(root)])
+
+    # Act
+    text = client(tmp_path)[0].get("/repos/Video-Maker/tasks/create-playlist").text
+
+    # Assert
+    assert "<li>tone needs name</li>" in text
+
+
+def test_task_form_queues_a_run_and_redirects_to_it(tmp_path: Path) -> None:
+    # Arrange
+    http, app = repo_client(tmp_path)
+
+    # Act
+    response = http.post(
+        "/repos/Tool-Repo/tasks/make",
+        data={"count": "2", "sleep": "", "bad_events": "true", "dry_run": "true"},
+        headers=SAME_SITE,
+    )
+
+    # Assert
+    assert response.status_code == 303
+    record = app.queue.get(response.headers["location"].rsplit("/", 1)[1])
+    assert record.params == {"repo": "Tool-Repo", "task": "make", "inputs": {"count": 2, "bad_events": True}}
+    assert (record.dry_run, record.source) == (True, "web")
+
+
+@pytest.mark.parametrize(
+    ("task", "data", "message"),
+    [
+        pytest.param("make", {"count": "x"}, "count: &#39;x&#39; isn&#39;t a whole number", id="unreadable"),
+        pytest.param("make", {"count": "-1"}, "-1 is less than the minimum of 0", id="out-of-range"),
+        pytest.param("make", {}, "&#39;count&#39; is a required property", id="missing"),
+        pytest.param("hello", {"dry_run": "true"}, "hello has no dry run", id="no-dry-run"),
+    ],
+)
+def test_task_form_bad_request_shows_the_form_again_with_the_error(
+    tmp_path: Path, task: str, data: dict[str, str], message: str
+) -> None:
+    # Arrange
+    http, app = repo_client(tmp_path)
+
+    # Act
+    response = http.post(f"/repos/Tool-Repo/tasks/{task}", data=data, headers=SAME_SITE)
+
+    # Assert
+    assert response.status_code == 422
+    assert '<p class="error" role="alert">' in response.text
+    assert message in response.text
+    assert app.queue.queued() == []
+
+
+def test_task_form_bad_request_keeps_what_was_entered(tmp_path: Path) -> None:
+    # Act
+    response = repo_client(tmp_path)[0].post(
+        "/repos/Tool-Repo/tasks/make", data={"count": "x", "bad_events": "true", "dry_run": "true"}, headers=SAME_SITE
+    )
+
+    # Assert
+    assert 'name="count" type="number" step="1" value="x"' in response.text
+    assert 'name="bad_events" type="checkbox" value="true" checked' in response.text
+    assert 'name="dry_run" value="true" checked' in response.text
+
+
+def test_task_form_from_another_site_is_refused(tmp_path: Path) -> None:
+    # Act
+    response = repo_client(tmp_path)[0].post("/repos/Tool-Repo/tasks/make", data={"count": "1"})
+
+    # Assert
+    assert response.status_code == 403
+
+
+# Run progress
+
+
+def test_queued_repo_run_page_waits_and_polls(tmp_path: Path) -> None:
+    # Arrange
+    http, app = repo_client(tmp_path)
+    run = tasks.queue_repo_task(app, "Tool-Repo", "make", {"count": 1}, ctx=LogContext.start())
+
+    # Act
+    text = http.get(f"/runs/{run.run_id}").text
+
+    # Assert
+    assert "<h1>Tool-Repo · make" in text
+    assert '<a href="/repos/Tool-Repo/tasks/make">make</a>' in text
+    assert f'data-progress-url="/runs/{run.run_id}/progress"' in text
+    assert 'data-status="queued" data-finished="false"' in text
+    assert "Waiting for a worker to start it." in text
+    assert '<noscript><meta http-equiv="refresh" content="5"></noscript>' in text
+
+
+def test_finished_repo_run_page_shows_its_progress(tmp_path: Path) -> None:
+    # Arrange
+    http, app = repo_client(tmp_path)
+    run = tasks.queue_repo_task(app, "Tool-Repo", "make", {"count": 2}, ctx=LogContext.start())
+    tasks.run_here(app, run.run_id)
+
+    # Act
+    page = http.get(f"/runs/{run.run_id}").text
+    panel = http.get(f"/runs/{run.run_id}/progress")
+
+    # Assert
+    assert "2/2 done · attempt 1" in page
+    assert 'aria-valuenow="2"' in page
+    assert "outcome succeeded, exit 0" in page
+    assert "Item 1" in page
+    assert "INFO dry_run=False" in page
+    assert "noscript" not in page
+    assert panel.status_code == 200
+    assert 'data-status="succeeded" data-finished="true"' in panel.text
+    assert "<html" not in panel.text
+
+
+def test_repo_run_that_never_started_its_command_says_so(tmp_path: Path) -> None:
+    # Arrange
+    http, app = repo_client(tmp_path)
+    run = tasks.queue_repo_task(app, "Tool-Repo", "make", {"count": 1}, ctx=LogContext.start())
+    app.queue.cancel(run.run_id, ctx=LogContext.start())
+
+    # Act
+    text = http.get(f"/runs/{run.run_id}/progress").text
+
+    # Assert
+    assert "The run ended before its command started." in text
+
+
+def test_runs_list_names_the_repository_task(tmp_path: Path) -> None:
+    # Arrange
+    http, app = repo_client(tmp_path)
+    repo_run = tasks.queue_repo_task(app, "Tool-Repo", "make", {"count": 1}, ctx=LogContext.start(), dry_run=True)
+    other = app.queue.submit("word-count", ctx=LogContext.start())
+
+    # Act
+    text = http.get("/runs").text
+
+    # Assert
+    assert 'Tool-Repo · make <span class="badge">dry run</span>' in text
+    assert (run_title(repo_run), run_title(other)) == ("Tool-Repo · make", "word-count")
+
+
+@pytest.mark.parametrize(("path", "kind"), [("/static/app.css", "text/css"), ("/static/app.js", "javascript")])
+def test_static_files_are_served(tmp_path: Path, path: str, kind: str) -> None:
+    # Act
+    response = client(tmp_path)[0].get(path)
+
+    # Assert
+    assert response.status_code == 200
+    assert kind in response.headers["content-type"]

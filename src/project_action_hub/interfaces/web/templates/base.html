@@ -3,31 +3,47 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <script>
+    // Before the page paints: the theme chosen earlier, else the system's.
+    (function () {
+      var theme = null;
+      try { theme = localStorage.getItem("theme"); } catch (e) {}
+      if (theme === "light" || theme === "dark") { document.documentElement.dataset.theme = theme; }
+    })();
+  </script>
+  <link rel="stylesheet" href="/static/app.css">
+  <script src="/static/app.js" defer></script>
   {% block head %}{% endblock %}
   <title>{% block title %}{{ app_name }}{% endblock %}</title>
-  <style>
-    body { font: 15px/1.5 system-ui, sans-serif; margin: 0 auto; max-width: 1100px; padding: 1rem 1.5rem; color: #1f2328; }
-    header { display: flex; align-items: baseline; gap: 1rem; border-bottom: 1px solid #d0d7de; margin-bottom: 1rem; }
-    header a { color: inherit; text-decoration: none; font-weight: 600; font-size: 1.2rem; }
-    .env { color: #59636e; }
-    table { border-collapse: collapse; width: 100%; margin-bottom: 1.5rem; }
-    th, td { text-align: left; padding: .35rem .5rem; border-bottom: 1px solid #eaeef2; vertical-align: top; }
-    th { color: #59636e; font-weight: 600; }
-    .status { font-weight: 600; text-transform: uppercase; font-size: .8rem; }
-    .succeeded { color: #1a7f37; } .failed { color: #cf222e; } .cancelled { color: #59636e; }
-    .running { color: #0969da; } .queued { color: #9a6700; }
-    form.inline { display: inline; }
-    label { display: block; margin: .5rem 0 .2rem; font-weight: 600; }
-    input, select, textarea { font: inherit; padding: .3rem; }
-    textarea { width: 100%; max-width: 40rem; }
-    pre { background: #f6f8fa; padding: .6rem; overflow: auto; }
-    .error { background: #ffebe9; border: 1px solid #ff8182; padding: .6rem; }
-    footer { color: #59636e; font-size: .8rem; margin-top: 2rem; }
-  </style>
 </head>
 <body>
-  <header><a href="/">{{ app_name }}</a><span class="env">{{ environment }}</span></header>
-  {% block content %}{% endblock %}
-  <footer>tracking {{ tracking_id }}</footer>
+<div class="shell">
+  <nav class="sidebar" aria-label="Main">
+    <div class="brand">
+      <a href="/">{{ app_name }}</a>
+      <span class="badge muted">{{ environment }}</span>
+    </div>
+    <ul class="nav">
+      <li><a href="/" {% if section == "repos" %}aria-current="page"{% endif %}>Repositories</a></li>
+      <li><a href="/runs" {% if section == "runs" %}aria-current="page"{% endif %}>Runs</a></li>
+    </ul>
+    <h2 class="nav-title">Onboarded</h2>
+    {% if catalog_error %}
+    <p class="nav-error" title="{{ catalog_error }}">The repositories can't be read</p>
+    {% endif %}
+    <ul class="nav repos">
+      {% for repo in sidebar_repos %}
+      <li><a href="/repos/{{ repo.name | urlencode }}"><span class="dot {{ 'ok' if repo.ok else 'bad' }}" aria-hidden="true"></span>{{ repo.name }}</a></li>
+      {% else %}
+      {% if not catalog_error %}<li class="muted">None yet</li>{% endif %}
+      {% endfor %}
+    </ul>
+    <button type="button" class="theme-toggle" data-theme-toggle aria-label="Switch between light and dark">Theme</button>
+  </nav>
+  <main>
+    {% block content %}{% endblock %}
+    <footer>tracking {{ tracking_id }}</footer>
+  </main>
+</div>
 </body>
 </html>

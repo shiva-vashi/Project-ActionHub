@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% block title %}{{ repo.name }} · {{ app_name }}{% endblock %}
+{% block content %}
+<div class="crumbs"><a href="/">Repositories</a> › {{ repo.name }}</div>
+<div class="page-head">
+  <div>
+    <h1>{{ repo.name }}</h1>
+    {% if repo.description %}<p>{{ repo.description }}</p>{% endif %}
+    <p class="path muted"><code>{{ repo.path }}</code> · onboarded {{ repo.onboarded }}</p>
+  </div>
+  <div class="badges">
+    {% if repo.ok %}<span class="badge ok">Usable</span>{% else %}<span class="badge bad">Unusable</span>{% endif %}
+    <span class="badge">{{ repo.tasks | length }} task{{ "" if repo.tasks | length == 1 else "s" }}</span>
+  </div>
+</div>
+{% if repo.problems %}
+<div class="error">
+  <p>The manifest <code>{{ repo.manifest_path }}</code> can't be used:</p>
+  <ul>{% for problem in repo.problems %}<li>{{ problem }}</li>{% endfor %}</ul>
+</div>
+{% endif %}
+{% for category, group in groups %}
+<h2>{{ category }}</h2>
+<div class="cards">
+  {% for task in group %}
+  <article class="card">
+    <h3><a href="/repos/{{ repo.name | urlencode }}/tasks/{{ task.name | urlencode }}">{{ task.name }}</a></h3>
+    <p>{{ task.description }}</p>
+    <div class="badges">
+      {% set count = task.inputs.properties | length %}
+      <span class="badge">{{ count }} input{{ "" if count == 1 else "s" }}{% if task.required %}, {{ task.required | length }} required{% endif %}</span>
+      {% if task.exclusive %}<span class="badge warn">exclusive</span>{% endif %}
+      {% if task.supports_dry_run %}<span class="badge info">dry run</span>{% endif %}
+      {% if task.prints_only %}<span class="badge">prints only</span>{% endif %}
+    </div>
+  </article>
+  {% endfor %}
+</div>
+{% endfor %}
+{% endblock %}

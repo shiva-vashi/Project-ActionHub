@@ -1,0 +1,48 @@
+{# A repository task run's progress. The run page polls /runs/<run_id>/progress for it while the run is going. #}
+<section class="panel" id="progress" data-progress-url="/runs/{{ run.run_id | urlencode }}/progress"
+  data-status="{{ run.status }}" data-finished="{{ 'true' if run.finished else 'false' }}" aria-live="polite">
+  <div class="page-head">
+    <h2>Progress</h2>
+    <div class="badges">
+      <span class="badge status {{ run.status }}">{{ run.status }}</span>
+      {% if progress and progress.outcome %}<span class="badge">outcome {{ progress.outcome }}, exit {{ progress.exit_code }}</span>{% endif %}
+      {% if progress and progress.reported_outcome %}<span class="badge muted">reported {{ progress.reported_outcome }}</span>{% endif %}
+    </div>
+  </div>
+  {% if not progress %}
+  <p class="muted">{% if run.finished %}The run ended before its command started.{% else %}Waiting for a worker to start it.{% endif %}</p>
+  {% else %}
+  {% if progress.done is not none and progress.total %}
+  {% set percent = (100 * progress.done / progress.total) | round | int %}
+  <div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="{{ progress.total }}" aria-valuenow="{{ progress.done }}"><span style="width: {{ [percent, 100] | min }}%"></span></div>
+  {% elif not run.finished %}
+  <div class="bar unknown" aria-hidden="true"><span></span></div>
+  {% endif %}
+  <p>{{ progress.describe() }} · attempt {{ progress.attempt }}</p>
+  <p class="muted"><code>{{ progress.argv | join(" ") }}</code></p>
+  {% if progress.items %}
+  <h3>Items</h3>
+  <table>
+    <tr><th>Item</th><th>Status</th><th>Started</th><th>Finished</th><th>Error</th></tr>
+    {% for item in progress.items %}
+    <tr>
+      <td>{{ item.name }} <span class="muted">{{ item.item_id }}</span></td>
+      <td class="status {{ item.status }}">{{ item.status }}</td>
+      <td>{{ item.started_at or "" }}</td><td>{{ item.finished_at or "" }}</td>
+      <td>{{ item.error_message or "" }}</td>
+    </tr>
+    {% endfor %}
+  </table>
+  {% endif %}
+  <h3>Log</h3>
+  {% if progress.logs %}
+  <ol class="log">
+    {% for log in progress.logs %}
+    <li class="{{ log.level }}">{{ log.time }} {{ log.level | upper }} {% if log.source == "hub" %}<span class="source">[ActionHub]</span> {% endif %}{{ log.message }}</li>
+    {% endfor %}
+  </ol>
+  {% else %}
+  <p class="muted">No log lines yet.</p>
+  {% endif %}
+  {% endif %}
+</section>

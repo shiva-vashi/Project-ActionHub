@@ -1,0 +1,59 @@
+{% extends "base.html" %}
+{% block title %}{{ task.name }} · {{ repo.name }} · {{ app_name }}{% endblock %}
+{% block content %}
+<div class="crumbs"><a href="/">Repositories</a> › <a href="/repos/{{ repo.name | urlencode }}">{{ repo.name }}</a> › {{ task.name }}</div>
+<div class="page-head">
+  <div>
+    <h1>{{ task.name }}</h1>
+    <p>{{ task.description }}</p>
+  </div>
+  <div class="badges">
+    {% if task.category %}<span class="badge">{{ task.category }}</span>{% endif %}
+    {% if task.exclusive %}<span class="badge warn" title="Runs alone: one exclusive task of {{ repo.name }} at a time">exclusive</span>{% endif %}
+    {% if task.supports_dry_run %}<span class="badge info">dry run</span>{% endif %}
+    {% if task.prints_only %}<span class="badge">prints only</span>{% endif %}
+  </div>
+</div>
+{% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+{% if task.rules %}
+<div class="notes"><strong>Rules</strong><ul>{% for rule in task.rules %}<li>{{ rule }}</li>{% endfor %}</ul></div>
+{% endif %}
+<form class="panel" method="post" action="/repos/{{ repo.name | urlencode }}/tasks/{{ task.name | urlencode }}">
+  {% for field in fields %}
+  {% set id = "input-" ~ field.name %}
+  <div class="field">
+    {% if field.widget == "checkbox" %}
+    <label class="check" for="{{ id }}">
+      <input id="{{ id }}" name="{{ field.name }}" type="checkbox" value="true" {% if field.shown(values) == "true" %}checked{% endif %}>
+      {{ field.name }}{% if field.required %} <span class="required" title="required">*</span>{% endif %}
+    </label>
+    <span class="help">{{ field.description }}</span>
+    {% else %}
+    <label for="{{ id }}">{{ field.name }}{% if field.required %} <span class="required" title="required">*</span>{% endif %}
+      <span class="help">{{ field.description }}{% if field.widget == "lines" %} One per line.{% endif %}{% if field.default is not none %} Default: <code>{{ field.placeholder }}</code>{% endif %}</span>
+    </label>
+    {% if field.widget == "select" %}
+    <select id="{{ id }}" name="{{ field.name }}" {% if field.required %}required{% endif %}>
+      {% for choice in field.choices %}
+      <option value="{{ choice }}" {% if field.shown(values) == choice %}selected{% endif %}>{{ choice if choice else "(default)" }}</option>
+      {% endfor %}
+    </select>
+    {% elif field.widget == "lines" %}
+    <textarea id="{{ id }}" name="{{ field.name }}" rows="4" placeholder="{{ field.placeholder }}" {% if field.required %}required{% endif %}>{{ field.shown(values) }}</textarea>
+    {% elif field.widget == "number" %}
+    <input id="{{ id }}" name="{{ field.name }}" type="number" step="{{ field.step }}" value="{{ field.shown(values) }}" placeholder="{{ field.placeholder }}"
+      {% if field.minimum is not none %}min="{{ field.minimum }}"{% endif %} {% if field.maximum is not none %}max="{{ field.maximum }}"{% endif %} {% if field.required %}required{% endif %}>
+    {% else %}
+    <input id="{{ id }}" name="{{ field.name }}" type="text" value="{{ field.shown(values) }}" placeholder="{{ field.placeholder }}" {% if field.required %}required{% endif %}>
+    {% endif %}
+    {% endif %}
+  </div>
+  {% else %}
+  <p class="muted">This task takes no inputs.</p>
+  {% endfor %}
+  {% if task.supports_dry_run %}
+  <label class="check"><input type="checkbox" name="dry_run" value="true" {% if dry_run %}checked{% endif %}> Dry run: change nothing</label>
+  {% endif %}
+  <div class="actions"><button class="primary" type="submit">Queue run</button></div>
+</form>
+{% endblock %}
