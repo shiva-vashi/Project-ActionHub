@@ -61,7 +61,14 @@ def _execute(engine: Engine, record: RunRecord, log: LogContext) -> int:
         config = load_config(config_dir=config.config_dir, environment=config.environment.value, scope=record.scope)
     output_dir = config.paths.output_dir / record.run_id
     output_dir.mkdir(parents=True, exist_ok=True)
-    ctx = TaskContext(run=record, log=log, config=config, output_dir=output_dir, store=engine.store)
+    ctx = TaskContext(
+        run=record,
+        log=log,
+        config=config,
+        output_dir=output_dir,
+        store=engine.store,
+        pids_file=engine.locks.run_pids_path(record.run_id),
+    )
 
     try:
         with log.span(f"task.{record.task}", Category.RUN, attempt=record.attempt, dry_run=record.dry_run):

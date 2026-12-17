@@ -10,7 +10,8 @@ progress events as they arrive, and maps the exit code through the manifest's in
     failed, crashed, invalid_input  the run fails with error code repo_<outcome>
 
 An exclusive task first takes the repository's run lock, so two exclusive tasks of one repository never run together.
-The run's timeout (tasks.timeout_seconds) and a cancel kill the command and every process it started.
+The run's timeout (tasks.timeout_seconds) and a cancel kill the command and every process it started. The command's
+process ID is kept in the run's pids file while it runs, so the worker can kill it too if it has to kill this process.
 """
 
 import time
@@ -113,6 +114,7 @@ def run_repo_task(ctx: TaskContext, params: RepoTaskParams, tools: RepoRunTools)
         env=repo_environment(tools.environ, run_id=run_id, events_file=events),
         stdout=ctx.output_dir / STDOUT_FILE,
         stderr=ctx.output_dir / STDERR_FILE,
+        pid_file=ctx.pids_file,
     )
     deadline = tools.monotonic() + tools.timeout_seconds if tools.timeout_seconds else None
     lock = FileLock(tools.locks_dir / f"{safe_file_name(params.repo)}.lock")
@@ -177,10 +179,7 @@ def _run(ctx: TaskContext, tools: RepoRunTools, command: Command, events: Path, 
     reader = EventReader(events, run_id, tools.contract.event_problems)
 
     def record(*, final: bool = False) -> None:
-        batch = reader.read(final=final)
-        tools.store.apply(run_id, batch.events)
-        for problem in batch.problems:
-            tools.store.log(run_id, "warning", problem)
+        tools.store.apply(run_id, reader.read(final=final).entries)
 
     def watch() -> str | None:
         record()

@@ -35,6 +35,7 @@ class TaskContext:
     config: LoadedConfig
     output_dir: Path  # <output_dir>/<run_id>: created before the task starts
     store: RunStore
+    pids_file: Path | None = None  # where a program the task starts keeps its process ID (see core.processes)
 
     @property
     def dry_run(self) -> bool:

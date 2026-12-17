@@ -1,5 +1,7 @@
 """Tests for the web UI with FastAPI's TestClient."""
 
+import html
+import re
 from pathlib import Path
 
 import pytest
@@ -254,6 +256,27 @@ def test_unknown_repository_task_or_run_is_not_found(tmp_path: Path, path: str) 
 
     # Assert
     assert response.status_code == 404
+
+
+@pytest.mark.parametrize("name", ["Tool Repo #1?", "50% off", "a\\b", "x&y=z"])
+def test_links_to_a_repository_with_url_characters_in_its_name_work(tmp_path: Path, name: str) -> None:
+    # Arrange
+    root = write_tool_repo(tmp_path / "repos" / "tool", name)
+    write_contract_dir(tmp_path / "contract", [repo_entry(root, name)])
+    http, _ = client(tmp_path)
+    home = http.get("/").text
+    repo_link = re.search(r'<h2><a href="([^"]+)">', home)
+    assert repo_link is not None
+
+    # Act
+    repo_page = http.get(html.unescape(repo_link.group(1)))
+    task_link = re.search(r'<h3><a href="([^"]+/tasks/make)">', repo_page.text)
+    assert task_link is not None
+    task_page = http.get(html.unescape(task_link.group(1)))
+
+    # Assert
+    assert (repo_page.status_code, task_page.status_code) == (200, 200)
+    assert html.escape(name) in task_page.text
 
 
 # Task forms

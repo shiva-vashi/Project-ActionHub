@@ -32,7 +32,7 @@ Control blocks the `.venv\Scripts\project-action-hub.exe` launcher, use `uv run 
 | `run-repo REPO TASK [-p key=value ...] [--params JSON] [--priority N] [--dry-run] [--now \| --wait [--timeout S]]` | queue a run of an onboarded repository's task (see [Task contract](../reference/task-contract.md#running-a-repository-task)); `--now` and `--wait` work as for `run`, and also print how far it got |
 | `runs [--status S] [--task T] [--limit N] [--json]` | recent runs, newest first |
 | `queue [--json]` | running runs, then queued runs in start order |
-| `show RUN_ID [--json]` | one run, its inputs, result and steps; for a repository task, also its command line, progress, items and latest 20 log lines (`--json`: every line, under `progress`) |
+| `show RUN_ID [--json]` | one run, its inputs, result and steps; for a repository task, also its command line (quoted as this platform's shell reads it: Windows rules on Windows), progress, items and latest 20 log lines (`--json`: every line, under `progress`) |
 | `cancel RUN_ID` | cancel a queued run; ask a running one to stop at its next step |
 | `priority RUN_ID N` | change a queued run's priority |
 | `config show [--scope S]` | every setting, its value (secrets masked) and the file or variable that set it |

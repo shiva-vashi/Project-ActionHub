@@ -8,6 +8,8 @@ import dataclasses
 import json
 import shlex
 import signal
+import subprocess
+import sys
 import threading
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -330,10 +332,17 @@ def show(
         _print_progress(progress)
 
 
+def command_line(argv: Sequence[str], *, windows: bool | None = None) -> str:
+    """`argv` quoted as this platform's shell reads it back: Windows rules on Windows, POSIX rules elsewhere."""
+    if sys.platform == "win32" if windows is None else windows:
+        return subprocess.list2cmdline(argv)
+    return shlex.join(argv)
+
+
 def _print_progress(progress: tasks.RepoRunProgress) -> None:
     outcome = f" outcome={progress.outcome} exit={progress.exit_code}" if progress.outcome else ""
     typer.echo(f"  repo      {progress.repo} {progress.task} (attempt {progress.attempt}){outcome}")
-    typer.echo(f"  command   {shlex.join(progress.argv)}")
+    typer.echo(f"  command   {command_line(progress.argv)}")
     typer.echo(f"  progress  {progress.describe()}")
     for item in progress.items:
         error = f": {item.error_message}" if item.error_message else ""

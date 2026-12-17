@@ -48,6 +48,10 @@ happens asynchronously, within milliseconds of the process ending.
 | `migrate.lock` | whoever applies schema migrations | that only one process migrates at a time |
 | `repos/<repo>.lock` | a repository task run of an `exclusive` task | that one exclusive task of the repository runs at a time |
 
+Next to its run lock, a run's process keeps `runs/<run_id>.pids`: the process ID of each program it's running, such
+as a repository's command, while that program runs. It isn't a lock. The worker reads it when it stops the run by
+force (see [Stopping a run by force](#stopping-a-run-by-force)).
+
 ## One process per run
 
 The worker launches one child process per run and passes it the run ID. The child takes the run lock, loads the
@@ -68,15 +72,26 @@ and executes the task. Its exit code:
   while attempts are left: after `tasks.retry_backoff_seconds × 2^(attempt − 1)` seconds. Attempts are
   `tasks.max_attempts`, or the task's own `max_attempts`.
 - A run that runs longer than its timeout (the task's `timeout_seconds`, else `tasks.timeout_seconds`; 0 = none) is
-  terminated and retried the same way, with error code `timeout`.
+  stopped by force (see below) and retried the same way, with error code `timeout`.
 
 ## Cancelling
 
 - A **queued** run is cancelled at once.
 - A **running** run is asked to stop: it raises `TaskCancelledError` at its next `ctx.step()` or
   `ctx.check_cancelled()` and ends `cancelled`. If it is still running `tasks.cancel_grace_seconds` later, the worker
-  terminates it.
+  stops it by force.
 - A finished run can't be cancelled.
+
+## Stopping a run by force
+
+When a run passes its timeout, or is still running after the cancel grace period, the worker:
+
+1. Kills the run's process, so it can't record an end of its own.
+2. Kills every program listed in its `runs/<run_id>.pids`, with every process each one started (`taskkill /T /F` on
+   Windows; on Linux and macOS, the program's own process group), then deletes the file.
+
+The run's process can't stop those programs itself once it is killed, so without step 2 a repository's command would
+keep running.
 
 ## Abandoned runs and orphans
 
@@ -91,7 +106,8 @@ Every hour the worker removes:
 
 - finished runs (and their steps) older than `tasks.history_keep_days`;
 - run log files older than `logging.retention_days`;
-- run lock files untouched for a day and not held.
+- run lock files untouched for a day and not held;
+- pids files whose run lock isn't held: their run's process is gone.
 
 ## Tables
 

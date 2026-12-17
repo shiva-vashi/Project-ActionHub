@@ -3,7 +3,8 @@
 The repository's command appends one JSON object per line to ACTIONHUB_EVENTS_FILE. EventReader reads only what was
 added since its last read, and only whole lines: a line still being written is read next time. Each line is checked
 with the contract's event_problems(); a line that breaks the contract, or carries another run's ID, is skipped and
-reported as a problem. Events are best effort: the exit code still decides how the run ended.
+reported as a problem in its place, so a batch keeps the file's order. Events are best effort: the exit code still
+decides how the run ended.
 """
 
 import json
@@ -17,9 +18,26 @@ type EventProblems = Callable[[Sequence[str]], list[str]]
 
 
 @dataclass(frozen=True)
+class EventProblem:
+    """A line of the events file that was skipped, and why."""
+
+    message: str
+
+
+type EventEntry = Event | EventProblem
+
+
+@dataclass(frozen=True)
 class EventBatch:
-    events: list[Event] = field(default_factory=list)
-    problems: list[str] = field(default_factory=list)
+    entries: list[EventEntry] = field(default_factory=list)  # events and problems, in file order
+
+    @property
+    def events(self) -> list[Event]:
+        return [entry for entry in self.entries if not isinstance(entry, EventProblem)]
+
+    @property
+    def problems(self) -> list[str]:
+        return [entry.message for entry in self.entries if isinstance(entry, EventProblem)]
 
 
 @dataclass
@@ -53,10 +71,11 @@ class EventReader:
         where = f"events line {self.line_number}"
         problems = self.problems_of([text])
         if problems:
-            batch.problems.extend(f"{where}: {problem.removeprefix('line 1: ')}" for problem in problems)
+            batch.entries.extend(EventProblem(f"{where}: {problem.removeprefix('line 1: ')}") for problem in problems)
             return
         event: Event = json.loads(text)
         if event["run_id"] != self.run_id:
-            batch.problems.append(f"{where}: run_id is {event['run_id']!r}, not this run's {self.run_id!r}")
+            problem = f"{where}: run_id is {event['run_id']!r}, not this run's {self.run_id!r}"
+            batch.entries.append(EventProblem(problem))
             return
-        batch.events.append(event)
+        batch.entries.append(event)

@@ -1,5 +1,6 @@
 """Tests for services.commands: running a program without a shell, watching it, and stopping it."""
 
+import dataclasses
 import os
 import sys
 import time
@@ -7,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from project_action_hub.core.processes import record_pid, recorded_pids
 from project_action_hub.services.commands import Command, ProcessRunner, ProgramNotFoundError, find_program
 
 
@@ -80,3 +82,36 @@ def test_find_program_keeps_a_path_and_searches_path_for_a_name() -> None:
     # Assert
     assert as_given == sys.executable
     assert Path(found).parent == Path(folder)
+
+
+def test_run_keeps_the_program_pid_in_the_pid_file_while_it_runs(tmp_path: Path) -> None:
+    # Arrange
+    pid_file = tmp_path / "locks" / "run.pids"
+    command = dataclasses.replace(python_command(tmp_path, "import time; time.sleep(0.3)"), pid_file=pid_file)
+    seen: list[list[int]] = []
+
+    def watch() -> str | None:
+        seen.append(recorded_pids(pid_file))
+        return None
+
+    # Act
+    result = ProcessRunner(poll_seconds=0.01).run(command, watch)
+
+    # Assert: one pid recorded the whole time it ran, gone once it ended
+    assert result.exit_code == 0
+    assert seen
+    assert all(len(pids) == 1 and pids == seen[0] for pids in seen)
+    assert not pid_file.exists()
+
+
+def test_run_forgets_only_its_own_pid(tmp_path: Path) -> None:
+    # Arrange: another program of the same run is recorded already
+    pid_file = tmp_path / "run.pids"
+    record_pid(pid_file, 1)
+    command = dataclasses.replace(python_command(tmp_path, "pass"), pid_file=pid_file)
+
+    # Act
+    ProcessRunner(poll_seconds=0.01).run(command, lambda: None)
+
+    # Assert
+    assert recorded_pids(pid_file) == [1]

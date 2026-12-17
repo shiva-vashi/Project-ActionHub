@@ -27,7 +27,7 @@ from project_action_hub.ops.repo_tasks import (
     outcome_of,
     run_repo_task,
 )
-from project_action_hub.ops.repo_tasks.events import EventReader
+from project_action_hub.ops.repo_tasks.events import EventProblem, EventReader
 from project_action_hub.services.commands import Command, CommandResult, Watch
 from project_action_hub.services.repos import read_snapshot
 
@@ -228,6 +228,37 @@ def test_run_repo_task_bad_event_lines_are_logged_and_skipped(hub: Harness) -> N
     assert messages[0].startswith("events line 1: not JSON")
     assert messages[1] == "events line 2: (root): 'progress' is a required property"
     assert messages[2] == f"events line 3: run_id is 'another-run', not this run's {run_id!r}"
+
+
+def test_run_repo_task_logs_problems_in_file_order(hub: Harness) -> None:
+    # Arrange
+    ctx = hub.context()
+    run_id = ctx.run.run_id
+
+    def script(command: Command, watch: Watch) -> CommandResult:
+        write_events(
+            command,
+            json.dumps(event("log", run_id, message="first")),
+            "not json",
+            json.dumps(event("log", run_id, message="second")),
+            json.dumps(event("log", "another-run", message="elsewhere")),
+            json.dumps(event("log", run_id, message="third")),
+        )
+        return CommandResult(exit_code=0)
+
+    # Act
+    run_repo_task(ctx, params_of(ctx), hub.tools(script))
+    progress = hub.store.get(run_id)
+
+    # Assert
+    assert progress is not None
+    assert [(log.source, log.message.split(":")[0]) for log in progress.logs] == [
+        ("app", "first"),
+        ("hub", "events line 2"),
+        ("app", "second"),
+        ("hub", "events line 4"),
+        ("app", "third"),
+    ]
 
 
 @pytest.mark.parametrize(
@@ -453,6 +484,29 @@ def test_event_reader_reads_whole_lines_only_until_the_end(tmp_path: Path, hub: 
     assert still_partial.events == []
     assert [e["event"] for e in final.events] == ["log"]
     assert reader.line_number == 3
+
+
+def test_event_reader_keeps_events_and_problems_in_file_order(tmp_path: Path, hub: Harness) -> None:
+    # Arrange
+    path = tmp_path / "events.jsonl"
+    reader = EventReader(path, "run-1", hub.app.repos.validator().event_problems)
+    lines = [
+        json.dumps(event("run.started", "run-1")),
+        "not json",
+        json.dumps(event("log", "run-2", message="elsewhere")),
+        json.dumps(event("log", "run-1", message="hi")),
+    ]
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    # Act
+    batch = reader.read()
+
+    # Assert
+    assert [
+        entry.message.split(":")[0] if isinstance(entry, EventProblem) else entry["event"] for entry in batch.entries
+    ] == ["run.started", "events line 2", "events line 3", "log"]
+    assert [e["event"] for e in batch.events] == ["run.started", "log"]
+    assert len(batch.problems) == 2
 
 
 # Progress store

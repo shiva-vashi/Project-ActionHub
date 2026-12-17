@@ -14,7 +14,7 @@ from typing import Any
 
 from project_action_hub.core.clock import Clock, to_iso
 from project_action_hub.core.db import connect, transaction
-from project_action_hub.ops.repo_tasks.events import Event
+from project_action_hub.ops.repo_tasks.events import Event, EventEntry, EventProblem
 
 APP, HUB = "app", "hub"  # where a log line came from
 
@@ -90,13 +90,17 @@ class RepoRunStore:
         with self._connect() as conn:
             self._log(conn, run_id, self._now(), level, source, message)
 
-    def apply(self, run_id: str, events: Sequence[Event]) -> None:
-        """Record what `events` say: progress, items, the reported outcome, and their messages and errors."""
-        if not events:
+    def apply(self, run_id: str, entries: Sequence[EventEntry]) -> None:
+        """Record what `entries` say, in their order: an event's progress, items, reported outcome, messages and
+        errors; a problem as a warning of the hub's."""
+        if not entries:
             return
         with self._connect() as conn, transaction(conn):
-            for event in events:
-                self._apply(conn, run_id, event)
+            for entry in entries:
+                if isinstance(entry, EventProblem):
+                    self._log(conn, run_id, self._now(), "warning", HUB, entry.message)
+                else:
+                    self._apply(conn, run_id, entry)
             conn.execute("UPDATE repo_runs SET updated_at = ? WHERE run_id = ?", (self._now(), run_id))
 
     def _apply(self, conn: sqlite3.Connection, run_id: str, event: Event) -> None:

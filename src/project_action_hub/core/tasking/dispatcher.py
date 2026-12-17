@@ -1,6 +1,9 @@
 """Dispatcher: the worker loop. It starts queued runs in priority order, one process per run, within the lock slots and
 the rate limit, and looks after the processes it started: timeouts, cancellations, and processes that died.
 
+When it stops a run by force (its timeout, or a cancel past cancel_grace_seconds), it kills the run's process, then
+every program that process recorded in the run's pids file, with everything those programs started.
+
 Several workers may share one metadata_dir: the slot locks are shared, a run is claimed by exactly one of them, and
 each holds a worker lock while it lives. If a worker dies, its runs are orphans: while their process lives (its run
 lock is held) they keep a slot reserved; once it's gone too, any worker records them as abandoned.
@@ -22,6 +25,7 @@ from pathlib import Path
 from typing import Protocol
 
 from project_action_hub.core.logging import ErrorCode, LogContext
+from project_action_hub.core.processes import kill_recorded
 from project_action_hub.core.tasking.engine import Engine
 from project_action_hub.core.tasking.locks import FileLock, is_locked, release_all
 from project_action_hub.core.tasking.models import RunRecord, RunStatus
@@ -77,6 +81,7 @@ class Dispatcher:
     worker_id: str = field(default_factory=lambda: f"{socket.gethostname()}-{os.getpid()}-{uuid.uuid4().hex[:6]}")
     host: str = field(default_factory=socket.gethostname)
     monotonic: Callable[[], float] = time.monotonic
+    kill_recorded: Callable[[Path], int] = kill_recorded  # kills the programs in a run's pids file
     children: dict[str, _Child] = field(default_factory=dict)
     _worker_lock: FileLock | None = None
     _last_housekeeping: float | None = None
@@ -171,13 +176,17 @@ class Dispatcher:
             if child.stop_reason:
                 continue
             if child.timeout and now - child.started > child.timeout:
-                child.stop_reason = "timeout"
-                child.process.terminate()
+                self._force_stop(child, "timeout")
             elif self.engine.store.is_cancel_requested(child.run.run_id):
                 child.cancel_seen = child.cancel_seen or now
                 if now - child.cancel_seen >= settings.cancel_grace_seconds:
-                    child.stop_reason = "cancelled"
-                    child.process.terminate()
+                    self._force_stop(child, "cancelled")
+
+    def _force_stop(self, child: _Child, reason: str) -> None:
+        """Kill the run's process, then the programs it recorded: first, so it can't record their end as its own."""
+        child.stop_reason = reason
+        child.process.terminate()
+        self.kill_recorded(self.engine.locks.run_pids_path(child.run.run_id))
 
     def _reconcile(self) -> int:
         """Record orphans whose process is gone as abandoned; return the slots live orphans still need."""
@@ -267,11 +276,21 @@ class Dispatcher:
             ("*.lock",),
             skip_locked=True,
         )
+        locks += self._remove_stale_pids()
         if removed or logs or locks:
             self.log.info(
                 f"Housekeeping: {removed} old run(s), {logs} run log file(s), {locks} lock file(s) removed",
                 "worker.housekeeping",
             )
+
+    def _remove_stale_pids(self) -> int:
+        """Delete pids files whose run's process is gone (its run lock is free): it can't clean them up any more."""
+        removed = 0
+        for path in (self.engine.locks.root / "runs").glob("*.pids"):
+            if not is_locked(path.with_suffix(".lock")):
+                path.unlink(missing_ok=True)
+                removed += 1
+        return removed
 
 
 def remove_older(folder: Path, before: float, patterns: Sequence[str], *, skip_locked: bool = False) -> int:

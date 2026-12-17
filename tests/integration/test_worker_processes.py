@@ -1,5 +1,6 @@
 """Integration: real processes. OS locks die with their process, the worker keeps to the slots across run
-processes, and a run process that dies is recorded and frees its slot."""
+processes, a run process that dies is recorded and frees its slot, and a program a killed run process recorded can
+still be killed."""
 
 import subprocess
 import sys
@@ -12,6 +13,7 @@ from helpers.config import base_config, write_config_dir
 from helpers.engine import build_registry
 from project_action_hub.core.config import load_config
 from project_action_hub.core.logging import LogContext
+from project_action_hub.core.processes import kill_recorded
 from project_action_hub.core.tasking import Dispatcher, Engine, RunStatus, SubprocessLauncher, TaskQueue, open_engine
 from project_action_hub.core.tasking.locks import is_locked
 
@@ -59,6 +61,41 @@ def test_file_lock_is_released_when_its_process_is_killed(tmp_path: Path) -> Non
     # Assert: Windows releases a dead process's locks asynchronously (milliseconds), so allow a moment
     assert held_while_alive
     wait_for(lambda: not is_locked(path))
+
+
+def test_kill_recorded_kills_the_program_of_a_killed_run_process(tmp_path: Path) -> None:
+    # Arrange: a run process runs a program that holds a lock and sleeps, keeping its pid in the pids file
+    lock_path, pid_file = tmp_path / "program.lock", tmp_path / "run.pids"
+    program = (
+        "import time; from pathlib import Path; from project_action_hub.core.tasking.locks import FileLock; "
+        f"assert FileLock(Path(r'{lock_path}')).try_acquire(); time.sleep(60)"
+    )
+    run_process = (
+        "import os, sys; from pathlib import Path; "
+        "from project_action_hub.services.commands import Command, ProcessRunner; "
+        f"folder = Path(r'{tmp_path}'); "
+        f"command = Command([sys.executable, '-c', {program!r}], folder, dict(os.environ), "
+        f"folder / 'out.txt', folder / 'err.txt', pid_file=Path(r'{pid_file}')); "
+        "ProcessRunner(0.05).run(command, lambda: None)"
+    )
+    child = subprocess.Popen([sys.executable, "-c", run_process])  # noqa: S603
+    try:
+        wait_for(lambda: is_locked(lock_path))
+        child.kill()  # as the worker kills a run's process: it can't stop its program
+        child.wait(TIMEOUT)
+        left_running = is_locked(lock_path) and pid_file.exists()
+
+        # Act
+        killed = kill_recorded(pid_file)
+
+        # Assert
+        assert left_running
+        assert killed == 1
+        assert not pid_file.exists()
+        wait_for(lambda: not is_locked(lock_path))
+    finally:
+        child.kill()
+        kill_recorded(pid_file)
 
 
 def test_worker_runs_processes_one_at_a_time_and_writes_run_logs(tmp_path: Path) -> None:

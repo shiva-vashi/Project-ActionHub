@@ -74,7 +74,9 @@ These make a repository unusable:
 - The manifest is missing, isn't JSON, or breaks the contract.
 - The manifest's `app.name` differs from the repository's `name`.
 
-A broken `repos.json` or a missing `validate.py` stops the whole load. A reload that fails keeps the repositories
+A broken `repos.json` or a missing `validate.py` stops the whole load. So does a repository `name` that contains `/`,
+or is `.` or `..`: the web UI and the API address a repository as `/repos/<name>`, and no escaping gets those through
+their routing or past a browser. Any other character is fine; links escape it. A reload that fails keeps the repositories
 loaded before it.
 
 Each load also copies every usable manifest to `<metadata_dir>/manifests/<repo>.json`, and removes the copies of
@@ -244,8 +246,12 @@ A worker then runs it in its own process:
    and `APP__*`), plus `ACTIONHUB_RUN_ID` and `ACTIONHUB_EVENTS_FILE`. Its output goes to `stdout.txt` and
    `stderr.txt`, and its events to `events.jsonl`, all in the run's output folder (`<output_dir>/<run_id>/`).
 4. While it runs, ActionHub reads each new whole line of the events file and checks it with `event_problems`. A line
-   that breaks the contract, or carries another run's ID, is skipped and logged as a warning on the run's page.
-5. A cancel, or the run's timeout (`tasks.timeout_seconds`), kills the command and every process it started.
+   that breaks the contract, or carries another run's ID, is skipped and logged as a warning on the run's page, in
+   its place among the events' own log lines.
+5. A cancel, or the run's timeout (`tasks.timeout_seconds`), kills the command and every process it started. While
+   the command runs, its process ID is kept in `<metadata_dir>/locks/runs/<run_id>.pids`, so if the worker has to
+   kill the run's process after the cancel grace period, it kills the command too
+   ([Tasks](../operations/tasks.md#stopping-a-run-by-force)).
 6. The exit code goes through `invoke.exit_codes`. A code not listed means `failed`; a manifest without `exit_codes`
    means `succeeded` for `0`.
 

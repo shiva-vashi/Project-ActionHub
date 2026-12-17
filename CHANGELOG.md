@@ -49,6 +49,21 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   before it's queued ([Tasks](docs/operations/tasks.md#repository-tasks)).
 - The console and the web UI read repositories and progress through `tasks.py` only, as
   [Adding an interface](docs/template/adding-an-interface.md) requires.
+- When the worker stops a run by force (its timeout, or a cancel past `tasks.cancel_grace_seconds`), it now also kills
+  the programs the run's process started: the run's process keeps their process IDs in
+  `<metadata_dir>/locks/runs/<run_id>.pids`, and the worker kills each one's process tree. Before, a repository's
+  command kept running ([Tasks](docs/operations/tasks.md#stopping-a-run-by-force)).
+- The catalog refuses `repos.json` when a repository's `name` contains `/` or is `.` or `..`: the web UI's and the
+  API's `/repos/<name>` can't address such a name
+  ([Task contract](docs/reference/task-contract.md#how-actionhub-reads-the-repositories)).
+- `show` quotes a repository task's command line with Windows rules on Windows, POSIX rules elsewhere
+  ([Running the app](docs/operations/running.md#console)).
 - Docs: the `repo_*` error codes ([Logging](docs/operations/logging.md#error-codes)), where repository runs keep
   their files ([Configuration](docs/reference/configuration.md#paths)), and the full run sequence in
   [Task contract](docs/reference/task-contract.md#how-a-run-works).
+
+### Fixed
+
+- A repository task run's progress log keeps the events file's order: a warning about a skipped events line now sits
+  where that line was, not after the rest of its batch
+  ([Task contract](docs/reference/task-contract.md#running-a-repository-task)).

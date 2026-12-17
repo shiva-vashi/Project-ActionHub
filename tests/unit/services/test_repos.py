@@ -1,5 +1,6 @@
 """Tests for RepoCatalog: reading repos.json and each onboarded repository's task manifest."""
 
+import re
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -11,6 +12,7 @@ from project_action_hub.core.exceptions import RepoCatalogError, RepoNotFoundErr
 from project_action_hub.core.tasking import InvalidRequestError
 from project_action_hub.services.repos import (
     RepoCatalog,
+    is_routable_name,
     load_validator,
     read_snapshot,
     safe_file_name,
@@ -215,6 +217,24 @@ def test_reload_repo_listed_twice_raises(contract_dir: Path, tmp_path: Path) -> 
     # Act / Assert
     with pytest.raises(RepoCatalogError, match="'Video-Maker' is listed twice"):
         catalog.reload()
+
+
+@pytest.mark.parametrize("name", ["a/b", ".", ".."])
+def test_reload_name_a_url_path_cant_hold_raises(contract_dir: Path, tmp_path: Path, name: str) -> None:
+    # Arrange
+    root = write_repo(tmp_path / "repo", manifest(name))
+    catalog = catalog_with(contract_dir, repo_entry(root, name))
+
+    # Act / Assert
+    with pytest.raises(RepoCatalogError, match=f"can't address: {re.escape(repr(name))} "):
+        catalog.reload()
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"), [("a/b", False), (".", False), ("..", False), ("a\\b", True), ("...", True)]
+)
+def test_is_routable_name(name: str, *, expected: bool) -> None:
+    assert is_routable_name(name) is expected
 
 
 @pytest.mark.parametrize(

@@ -5,7 +5,9 @@ then each repository's task-manifest.json, and checks both with the contract's o
 exactly what the repositories' contract tests accept.
 
 One broken repository doesn't hide the others: its Repo carries the problems instead of tasks. A broken repos.json
-or a missing validate.py fails the whole load with RepoCatalogError.
+or a missing validate.py fails the whole load with RepoCatalogError. So does a name that can't be one segment of a
+URL path: ActionHub's web pages and API address a repository as /repos/<name>, and no escaping gets "/" through their
+routing, or "." and ".." past a browser's path clean-up.
 
 reload() reads everything again and swaps the result in at once, so readers on other threads see either the old
 catalog or the new one, never half of each. With a snapshot folder, it also writes each usable repository's manifest
@@ -35,6 +37,7 @@ VALIDATOR_FILE = "validate.py"
 VALIDATOR_MODULE = "actionhub_contract_validate"
 SNAPSHOT_SUFFIX = ".json"
 UNSAFE_FILE_CHARACTERS = re.compile(r"[^A-Za-z0-9._-]")
+DOT_SEGMENTS = (".", "..")
 
 
 class ContractValidator:
@@ -154,6 +157,11 @@ class ManifestSnapshot:
     taken_at: str
 
 
+def is_routable_name(name: str) -> bool:
+    """Whether `name` can be one segment of a URL path once escaped: no "/", and not "." or ".."."""
+    return "/" not in name and name not in DOT_SEGMENTS
+
+
 def safe_file_name(name: str) -> str:
     """A repository's name as a file name: unchanged when it's safe, else made safe and told apart by a hash."""
     safe = UNSAFE_FILE_CHARACTERS.sub("_", name)
@@ -263,6 +271,12 @@ class RepoCatalog:
         if problems:
             raise RepoCatalogError(f"{path} breaks the contract: {'; '.join(problems)}")
         entries: list[Mapping[str, Any]] = document["repos"]
+        unusable = [entry["name"] for entry in entries if not is_routable_name(entry["name"])]
+        if unusable:
+            raise RepoCatalogError(
+                f"{path} names a repository in a way its web pages can't address: "
+                f"{', '.join(repr(name) for name in unusable)} (a name has no '/' and isn't '.' or '..')"
+            )
         return entries
 
 

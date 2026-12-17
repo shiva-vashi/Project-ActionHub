@@ -155,6 +155,10 @@ class LockFolder:
     def run_lock_path(self, run_id: str) -> Path:
         return self.root / "runs" / f"{run_id}.lock"
 
+    def run_pids_path(self, run_id: str) -> Path:
+        """The run's pids file: the programs its process is running (see core.processes)."""
+        return self.root / "runs" / f"{run_id}.pids"
+
     def worker_lock_path(self, worker_id: str) -> Path:
         return self.root / "workers" / f"{worker_id}.lock"
 

@@ -260,6 +260,36 @@ def test_tick_cancel_requested_stops_the_process_after_the_grace_period(tmp_path
     assert (record.status, record.error_code) == (RunStatus.CANCELLED, "cancelled")
 
 
+@pytest.mark.parametrize("reason", ["timeout", "cancel"])
+def test_tick_force_stop_kills_the_programs_the_run_recorded_after_its_process(tmp_path: Path, reason: str) -> None:
+    # Arrange
+    clock = FakeClock()
+    engine = make_engine(
+        tmp_path, clock=clock, timeout_seconds=60 if reason == "timeout" else 0, cancel_grace_seconds=0
+    )
+    launcher = FakeLauncher(engine, mode="hang")
+    run = submit(engine, "echo", {"text": "a"})
+    events: list[str] = []
+
+    def kill_recorded(path: Path) -> int:
+        terminated = launcher.processes[run.run_id].terminated
+        events.append(f"kill {path.name} after terminate={terminated}")
+        return 1
+
+    worker = dispatcher(engine, launcher, clock)
+    worker.kill_recorded = kill_recorded
+    worker.tick()
+    if reason == "cancel":
+        engine.store.request_cancel(run.run_id)
+    clock.advance(61)
+
+    # Act
+    worker.tick()
+
+    # Assert
+    assert events == [f"kill {run.run_id}.pids after terminate=True"]
+
+
 def test_tick_orphan_of_a_stopped_worker_is_abandoned_when_its_process_is_gone(tmp_path: Path) -> None:
     # Arrange: a run claimed by a worker that no longer holds its worker lock, with no process holding the run lock
     clock = FakeClock()
@@ -377,6 +407,26 @@ def test_housekeeping_prunes_old_runs_logs_and_stale_lock_files(tmp_path: Path) 
     assert engine.store.list_runs() == []
     assert not old_log.exists()
     assert not lock_file.exists()
+
+
+def test_housekeeping_removes_pids_files_only_of_runs_whose_process_is_gone(tmp_path: Path) -> None:
+    # Arrange: one run's process still holds its run lock, the other's is gone
+    clock = FakeClock()
+    engine = make_engine(tmp_path, clock=clock)
+    live_lock = FileLock(engine.locks.run_lock_path("run-live"))
+    live_lock.try_acquire()
+    live, gone = engine.locks.run_pids_path("run-live"), engine.locks.run_pids_path("run-gone")
+    live.write_text("123\n", encoding="utf-8")
+    gone.write_text("456\n", encoding="utf-8")
+    worker = dispatcher(engine, FakeLauncher(engine), clock)
+
+    # Act
+    worker.tick()
+
+    # Assert
+    assert live.exists()
+    assert not gone.exists()
+    live_lock.release()
 
 
 def test_remove_older_skips_held_lock_files(tmp_path: Path) -> None:

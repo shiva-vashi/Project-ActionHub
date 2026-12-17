@@ -11,7 +11,7 @@ from helpers.repos import manifest, onboard_tool_repo, repo_entry, write_contrac
 from project_action_hub import tasks
 from project_action_hub.core.tasking import EXIT_BUSY, EXIT_CANCELLED, EXIT_FAILED, EXIT_OK, RunRecord, RunStatus
 from project_action_hub.interfaces import console
-from project_action_hub.interfaces.console.cli import exit_code_of, parse_params
+from project_action_hub.interfaces.console.cli import command_line, exit_code_of, parse_params
 
 
 @pytest.fixture
@@ -490,3 +490,35 @@ def test_exit_code_of_maps_status(status: RunStatus, code: int, tmp_path: Path) 
 
     record = submit(make_app(tmp_path).engine, "word-count")
     assert exit_code_of(replace(record, status=status)) == code
+
+
+@pytest.mark.parametrize(
+    ("windows", "expected"),
+    [
+        pytest.param(True, r"""C:\Tools\uv.exe run "my file.txt" "say \"hi\"" it's""", id="windows"),
+        pytest.param(False, r"""'C:\Tools\uv.exe' run 'my file.txt' 'say "hi"' 'it'"'"'s'""", id="posix"),
+    ],
+)
+def test_command_line_quotes_for_the_platform(*, windows: bool, expected: str) -> None:
+    # Arrange
+    argv = [r"C:\Tools\uv.exe", "run", "my file.txt", 'say "hi"', "it's"]
+
+    # Act
+    line = command_line(argv, windows=windows)
+
+    # Assert
+    assert line == expected
+
+
+def test_command_line_defaults_to_this_platform(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Arrange
+    argv = ["a b", "c"]
+    monkeypatch.setattr("sys.platform", "win32")
+    on_windows = command_line(argv)
+    monkeypatch.setattr("sys.platform", "linux")
+
+    # Act
+    on_linux = command_line(argv)
+
+    # Assert
+    assert (on_windows, on_linux) == ('"a b" c', "'a b' c")
