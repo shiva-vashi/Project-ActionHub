@@ -143,6 +143,10 @@ Add or update the repository's entry in ActionHub's `contract/repos.json`:
 Use forward slashes. Then run
 `uv run --no-project --with jsonschema python -I D:/Work/Orgs/shiva-vashi/Project-ActionHub/contract/validate.py repos D:/Work/Orgs/shiva-vashi/Project-ActionHub/contract/repos.json`.
 
+ActionHub reads `repos.json` when it starts, so a running ActionHub doesn't see the new repository yet. Tell the user to
+pick it up in one of these ways: press **Reload** on the portal's home page, call `POST /repos/reload` on the API
+(`server.api_port` in ActionHub's config), or restart ActionHub. Don't start or restart it yourself.
+
 ## 8. Report
 
 Report the following:

@@ -21,6 +21,27 @@
         "tests/test_actionhub_contract.py"
       ],
       "onboarded": "2026-12-17"
+    },
+    {
+      "name": "Pdf Extractor",
+      "path": "D:/Work/Orgs/shiva-vashi/Pdf Extractor",
+      "manifest": "task-manifest.json",
+      "generate": [
+        "uv",
+        "run",
+        "python",
+        "main.py",
+        "--write-task-manifest"
+      ],
+      "test": [
+        "uv",
+        "run",
+        "python",
+        "-m",
+        "pytest",
+        "tests/test_actionhub_contract.py"
+      ],
+      "onboarded": "2026-12-17"
     }
   ]
 }
