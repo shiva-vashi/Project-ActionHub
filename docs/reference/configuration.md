@@ -93,7 +93,7 @@ At startup every folder is created when missing and checked for writing; a failu
 | `level` | `INFO` (`DEBUG` in dev) | lowest level written: `DEBUG`, `INFO`, `WARNING`, `ERROR` |
 | `console_format` | `text` (`json` in stage and prod) | the console's format: `text` or `json` (ECS) |
 | `retention_days` | `14` (`30` in prod) | daily log files kept |
-| `service_name` | `project_action_hub` | ECS `service.name`: tells apps apart in a shared log index |
+| `service_name` | `Project-ActionHub` | ECS `service.name`: tells apps apart in a shared log index; the repo name, as Metrics-Nest expects |
 | `quiet_loggers` | `["httpx", "httpcore", "uvicorn.access"]` | library loggers kept at `WARNING` and above |
 
 ### `tasks`

@@ -9,6 +9,13 @@ IDs on every event:
 Standard Elastic Common Schema fields are used where ECS has one (event.action, event.outcome, event.duration,
 trace.id, error.*); app.* holds the rest. Extra details go in up to 10 name/value metadata slots
 (app.metadataKey1Name / app.metadataKey1Value ...), so a shared index needs no new mapping per app.
+
+The documents follow Metrics-Nest's shared event schema (its elasticsearch/index-template.json). Where in the app an
+event came from uses the template's three-level grouping:
+
+    app.channel    scope
+    app.playlist   task
+    app.topic      step
 """
 
 import socket
@@ -26,6 +33,9 @@ MAX_SLOT_VALUE = 256
 MAX_MESSAGE = 2048
 MAX_STACK_TRACE = 16384
 HOSTNAME = socket.gethostname()
+APP_SCHEMA = 1  # app.schema: the version of the shared Metrics-Nest event schema these documents follow
+# Python level names the shared schema doesn't have, and what's written for them.
+LEVEL_NAMES = {"critical": "error", "fatal": "error", "warn": "warning"}
 
 
 class Category(StrEnum):
@@ -99,13 +109,13 @@ class LogEvent:
             parts.append(f"[{self.error.code}] {self.error.type}: {self.error.message}")
         return " ".join(parts)
 
-    def to_ecs(self, *, service_name: str, service_version: str, environment: str) -> dict[str, Any]:
+    def to_ecs(self, *, service_name: str, service_version: str) -> dict[str, Any]:
         doc: dict[str, Any] = {
             "@timestamp": self.timestamp,
             "message": truncate(self.summary(), MAX_MESSAGE),
-            "log": {"level": self.level.lower(), "logger": self.logger},
+            "log": {"level": ecs_level(self.level), "logger": self.logger},
             "ecs": {"version": ECS_VERSION},
-            "service": {"name": service_name, "version": service_version, "environment": environment},
+            "service": {"name": service_name, "version": service_version},
             "host": {"name": HOSTNAME},
             "event": {
                 "kind": "event",
@@ -121,9 +131,11 @@ class LogEvent:
             "app": {
                 "run_id": self.run_id,
                 "batch_id": self.batch_id,
-                "scope": self.scope,
-                "task": self.task,
-                "step": self.step,
+                "schema": APP_SCHEMA,
+                # The shared template's three-level grouping, reused for scope, task and step.
+                "channel": self.scope,
+                "playlist": self.task,
+                "topic": self.step,
                 "retryable": self.error.retryable if self.error else None,
             },
         }
@@ -140,6 +152,12 @@ class LogEvent:
                 "stack_trace": truncate(self.error.stack_trace, MAX_STACK_TRACE),
             }
         return compact(doc)
+
+
+def ecs_level(level: str) -> str:
+    """The level as the shared schema spells it: debug, info, warning or error (CRITICAL is written as error)."""
+    name = level.lower()
+    return LEVEL_NAMES.get(name, name)
 
 
 def slot_value(value: object) -> str:

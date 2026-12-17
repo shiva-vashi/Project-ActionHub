@@ -117,9 +117,9 @@ def test_worker_runs_processes_one_at_a_time_and_writes_run_logs(tmp_path: Path)
     assert first.finished_at is not None
     assert second.started_at is not None
     assert second.started_at >= first.finished_at  # never both at once
-    log_text = (engine.config.paths.logs_dir / "runs" / f"{first.run_id}.log").read_text(encoding="utf-8")
+    log_text = (engine.config.paths.logs_dir / f"{first.run_id}.log").read_text(encoding="utf-8")
     assert "trk-integration" in log_text
-    assert (engine.config.paths.logs_dir / "runs" / f"{first.run_id}.jsonl").stat().st_size > 0
+    assert (engine.config.paths.logs_dir / f"{first.run_id}-events.jsonl").stat().st_size > 0
 
 
 def test_worker_records_a_crashed_run_process_and_frees_its_slot(tmp_path: Path) -> None:

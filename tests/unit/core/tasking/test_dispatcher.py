@@ -387,16 +387,20 @@ def test_housekeeping_prunes_old_runs_logs_and_stale_lock_files(tmp_path: Path) 
     engine = make_engine(tmp_path, clock=clock)
     old = submit(engine, "echo", {"text": "a"})
     engine.store.request_cancel(old.run_id)
-    runs_logs = engine.config.paths.logs_dir / "runs"
-    runs_logs.mkdir(parents=True)
-    old_log = runs_logs / "run-old.log"
+    logs_dir = engine.config.paths.logs_dir
+    logs_dir.mkdir(parents=True, exist_ok=True)
+    old_log = logs_dir / "run-old.log"
     old_log.write_text("x", encoding="utf-8")
+    old_events = logs_dir / "run-old-events.jsonl"
+    old_events.write_text("{}", encoding="utf-8")
+    daily_events = logs_dir / "events.jsonl"
+    daily_events.write_text("{}", encoding="utf-8")
     lock_file = engine.locks.run_lock_path("run-old")
     lock_file.parent.mkdir(parents=True)
     lock_file.write_text("", encoding="utf-8")
     past = clock.current.timestamp() - 40 * 86400
-    os.utime(old_log, (past, past))
-    os.utime(lock_file, (past, past))
+    for path in (old_log, old_events, daily_events, lock_file):
+        os.utime(path, (past, past))
     clock.advance(40 * 86400)
     worker = dispatcher(engine, FakeLauncher(engine), clock)
 
@@ -406,6 +410,8 @@ def test_housekeeping_prunes_old_runs_logs_and_stale_lock_files(tmp_path: Path) 
     # Assert
     assert engine.store.list_runs() == []
     assert not old_log.exists()
+    assert not old_events.exists()
+    assert daily_events.exists()  # the daily file rotates by itself; only run files are pruned here
     assert not lock_file.exists()
 
 

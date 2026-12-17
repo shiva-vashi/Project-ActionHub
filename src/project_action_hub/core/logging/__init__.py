@@ -10,6 +10,7 @@ from project_action_hub.core.logging.context import (
 from project_action_hub.core.logging.errors import CLASSIFIER, ErrorClassifier, ErrorCode, classify_error
 from project_action_hub.core.logging.events import Category, ErrorInfo, LogEvent, Outcome
 from project_action_hub.core.logging.setup import (
+    RUN_LOG_PATTERNS,
     configure_logging,
     configure_run_logging,
     run_log_paths,
@@ -18,6 +19,7 @@ from project_action_hub.core.logging.setup import (
 
 __all__ = [
     "CLASSIFIER",
+    "RUN_LOG_PATTERNS",
     "Category",
     "ErrorClassifier",
     "ErrorCode",

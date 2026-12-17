@@ -57,14 +57,11 @@ class TextFormatter(logging.Formatter):
 class EcsJsonFormatter(logging.Formatter):
     """One Elastic Common Schema JSON document per line."""
 
-    def __init__(self, *, service_name: str, service_version: str, environment: str) -> None:
+    def __init__(self, *, service_name: str, service_version: str) -> None:
         super().__init__()
         self.service_name = service_name
         self.service_version = service_version
-        self.environment = environment
 
     def format(self, record: logging.LogRecord) -> str:
-        doc = event_from_record(record).to_ecs(
-            service_name=self.service_name, service_version=self.service_version, environment=self.environment
-        )
+        doc = event_from_record(record).to_ecs(service_name=self.service_name, service_version=self.service_version)
         return json.dumps(doc, ensure_ascii=False, default=str)

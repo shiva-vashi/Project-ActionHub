@@ -140,7 +140,6 @@ def open_app(  # noqa: PLR0913 - every option is a keyword with a default
         configure_logging(
             config.settings.logging,
             config.paths.logs_dir,
-            environment=config.environment.value,
             console_level=console_level,
         )
     return App(config=config, engine=engine, queue=TaskQueue(engine), repos=build_repo_catalog(config, clock=clock))
@@ -229,7 +228,6 @@ def run_claimed(run_id: str, *, environ: Mapping[str, str] | None = None, regist
         config.settings.logging,
         config.paths.logs_dir,
         run_id,
-        environment=config.environment.value,
         console_level="WARNING",
     )
     engine = open_engine(config, registry or REGISTRY, migrations=MIGRATIONS)

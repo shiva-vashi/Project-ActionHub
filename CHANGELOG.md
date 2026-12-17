@@ -42,6 +42,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Changed
 
+- ECS log events follow Metrics-Nest's shared event schema: `service.name` is the repo name `Project-ActionHub`
+  (setting `logging.service_name`), `service.environment` is no longer written, scope / task / step go in
+  `app.channel` / `app.playlist` / `app.topic` (were `app.scope` / `app.task` / `app.step`), `app.schema` is `1`, and
+  `CRITICAL` is written as `log.level` `error` ([Logging](docs/operations/logging.md#ids-on-every-event)).
+- A task run's own log files are `<logs_dir>/<run_id>.log` and `<logs_dir>/<run_id>-events.jsonl` (were
+  `<logs_dir>/runs/<run_id>.log` and `.jsonl`), so Metrics-Nest's Filebeat reads them. Files left in the old `runs/`
+  folder are no longer pruned and can be deleted ([Logging](docs/operations/logging.md#per-run-log-files)).
+
 - `scripts/start-web.ps1` also starts a worker in the same console, so runs queued from the web UI get run; Ctrl+C
   stops both, and `-NoWorker` starts the web UI alone ([Running the app](docs/operations/running.md#scripts)).
 - VS Code: the **Web + Worker** launch configuration and the **Start web + worker** task start the web UI and a worker

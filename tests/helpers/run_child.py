@@ -18,7 +18,7 @@ from project_action_hub.core.tasking import execute_run, open_engine
 def main() -> int:
     config_dir, run_id = Path(sys.argv[1]), sys.argv[2]
     config = load_config(config_dir=config_dir, environ={})
-    configure_run_logging(config.settings.logging, config.paths.logs_dir, run_id, environment="dev")
+    configure_run_logging(config.settings.logging, config.paths.logs_dir, run_id)
     engine = open_engine(config, build_registry())
     return execute_run(engine, run_id)
 

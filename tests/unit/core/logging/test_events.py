@@ -5,7 +5,7 @@ from project_action_hub.core.logging.events import METADATA_SLOTS, compact, slot
 
 
 def ecs(event: LogEvent) -> dict[str, object]:
-    return event.to_ecs(service_name="svc", service_version="1.2.3", environment="dev")
+    return event.to_ecs(service_name="svc", service_version="1.2.3")
 
 
 def test_summary_includes_message_duration_metadata_and_error() -> None:
@@ -47,7 +47,7 @@ def test_to_ecs_maps_ids_timing_and_error_to_ecs_fields() -> None:
 
     # Assert
     assert doc["trace"] == {"id": "trk-1"}
-    assert doc["service"] == {"name": "svc", "version": "1.2.3", "environment": "dev"}
+    assert doc["service"] == {"name": "svc", "version": "1.2.3"}
     assert doc["log"] == {"level": "info", "logger": "project_action_hub.ops"}
     assert doc["event"] == {
         "kind": "event",
@@ -56,8 +56,26 @@ def test_to_ecs_maps_ids_timing_and_error_to_ecs_fields() -> None:
         "outcome": "success",
         "duration": 1_500_000,
     }
-    assert doc["app"] == {"run_id": "run-1", "scope": "alpha", "task": "import", "step": "download", "retryable": True}
+    assert doc["app"] == {
+        "run_id": "run-1",
+        "schema": 1,
+        "channel": "alpha",
+        "playlist": "import",
+        "topic": "download",
+        "retryable": True,
+    }
     assert doc["error"] == {"type": "TimeoutError", "code": "timeout", "message": "slow"}
+
+
+def test_to_ecs_writes_levels_the_shared_schema_knows() -> None:
+    # Arrange
+    levels = ["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
+
+    # Act
+    written = [ecs(LogEvent(Category.LOG, "x", level=level))["log"] for level in levels]
+
+    # Assert
+    assert written == [{"level": name} for name in ("debug", "info", "warning", "error", "error")]
 
 
 def test_to_ecs_metadata_goes_into_numbered_slots_and_counts_dropped() -> None:

@@ -105,21 +105,21 @@ def test_text_formatter_without_ids_shows_dash() -> None:
 
 def test_ecs_formatter_writes_one_json_document() -> None:
     # Arrange
-    formatter = EcsJsonFormatter(service_name="svc", service_version="9", environment="prod")
+    formatter = EcsJsonFormatter(service_name="svc", service_version="9")
 
     # Act
     doc = json.loads(formatter.format(record("hello")))
 
     # Assert
     assert doc["message"] == "hello"
-    assert doc["service"]["environment"] == "prod"
+    assert doc["service"] == {"name": "svc", "version": "9"}
     assert doc["log"]["level"] == "info"
 
 
 def test_configure_logging_writes_console_text_log_and_events_log(tmp_path: Path) -> None:
     # Arrange
     console = io.StringIO()
-    configure_logging(logging_settings(), tmp_path / "logs", environment="dev", stream=console)
+    configure_logging(logging_settings(), tmp_path / "logs", stream=console)
 
     # Act
     LogContext.start("trk-1").info("hello", "test.op", rows=2)
@@ -137,9 +137,7 @@ def test_configure_logging_writes_console_text_log_and_events_log(tmp_path: Path
 def test_configure_logging_json_console_and_console_level(tmp_path: Path) -> None:
     # Arrange
     console = io.StringIO()
-    configure_logging(
-        logging_settings(console_format="json"), tmp_path, environment="prod", console_level="WARNING", stream=console
-    )
+    configure_logging(logging_settings(console_format="json"), tmp_path, console_level="WARNING", stream=console)
 
     # Act
     LogContext.start("trk-1").info("quiet")
@@ -156,8 +154,8 @@ def test_configure_logging_twice_replaces_its_handlers_and_keeps_others(tmp_path
     logging.getLogger().addHandler(other)
 
     # Act
-    configure_logging(logging_settings(), tmp_path, environment="dev", stream=io.StringIO())
-    configure_logging(logging_settings(), tmp_path, environment="dev", stream=io.StringIO())
+    configure_logging(logging_settings(), tmp_path, stream=io.StringIO())
+    configure_logging(logging_settings(), tmp_path, stream=io.StringIO())
 
     # Assert
     handlers = logging.getLogger().handlers
@@ -168,7 +166,7 @@ def test_configure_logging_twice_replaces_its_handlers_and_keeps_others(tmp_path
 
 def test_configure_logging_quiet_loggers_are_raised_to_warning(tmp_path: Path) -> None:
     # Act
-    configure_logging(logging_settings(), tmp_path, environment="dev", stream=io.StringIO())
+    configure_logging(logging_settings(), tmp_path, stream=io.StringIO())
 
     # Assert
     assert logging.getLogger("noisy.lib").level == logging.WARNING
@@ -180,12 +178,12 @@ def test_configure_run_logging_writes_the_runs_own_files_and_no_daily_files(tmp_
     console = io.StringIO()
 
     # Act
-    paths = configure_run_logging(logging_settings(), logs, "run-1", environment="dev", stream=console)
+    paths = configure_run_logging(logging_settings(), logs, "run-1", stream=console)
     LogContext.start("trk-run").info("in the run", "test.run")
     shutdown_logging()
 
     # Assert
-    assert paths == run_log_paths(logs, "run-1") == (logs / "runs" / "run-1.log", logs / "runs" / "run-1.jsonl")
+    assert paths == run_log_paths(logs, "run-1") == (logs / "run-1.log", logs / "run-1-events.jsonl")
     assert "in the run" in paths[0].read_text(encoding="utf-8")
     [doc] = [json.loads(line) for line in paths[1].read_text(encoding="utf-8").splitlines()]
     assert doc["trace"]["id"] == "trk-run"

@@ -26,12 +26,23 @@ A task run's own process writes its events to the run's files instead of the dai
 
 | File | Format |
 |---|---|
-| `<logs_dir>/runs/<run_id>.log` | text, as `app.log` |
-| `<logs_dir>/runs/<run_id>.jsonl` | ECS JSON, as `events.jsonl` |
+| `<logs_dir>/<run_id>.log` | text, as `app.log` |
+| `<logs_dir>/<run_id>-events.jsonl` | ECS JSON, as `events.jsonl` |
 
 Only that process writes them and they never rotate, so no two processes rotate the same file (Windows can't
-rename a file another process has open). The worker deletes run files older than `logging.retention_days`. Ship
-`runs/*.jsonl` alongside `events.jsonl` to Elasticsearch.
+rename a file another process has open). The worker deletes run files (`run-*.log`, `run-*-events.jsonl`) older
+than `logging.retention_days`.
+
+## Shipping to Metrics-Nest
+
+Every ECS file ends in `events.jsonl`, the name Metrics-Nest's Filebeat reads
+(`<APP_LOGS_ROOT>/*/Logs/*events.jsonl*`), so pointing `paths.logs_dir` at `D:\Work\Meta data\Project-ActionHub\Logs`
+ships the daily and per-run events with no Filebeat change. The documents follow Metrics-Nest's shared index template
+(its `elasticsearch/index-template.json`); check real files against it from the Metrics-Nest repo:
+
+```powershell
+python -m tools.validate_events "D:\Work\Meta data\Project-ActionHub\Logs"
+```
 
 ## IDs on every event
 
@@ -40,11 +51,13 @@ rename a file another process has open). The worker deletes run files older than
 | `trace.id` | `tracking_id` | one request, end to end. Taken from the caller (e.g. an `X-Request-ID` header) when it's 1–128 characters of letters, digits and `. _ : -`; otherwise a new `trk-<32 hex>` |
 | `app.run_id` | `run_id` | one task run: `run-<UTC time>-<8 hex>` |
 | `app.batch_id` | `batch_id` | a batch of items inside a run (optional) |
-| `app.scope`, `app.task`, `app.step` | same | where in the app the event came from |
+| `app.channel`, `app.playlist`, `app.topic` | `scope`, `task`, `step` | where in the app the event came from: the shared template's three-level grouping |
 
 Other ECS fields: `event.dataset` (the category: `run`, `batch`, `item`, `step`, `method`, `http`, `state`,
 `log`, `error`), `event.action` (the operation, e.g. `orders.download`), `event.outcome`, `event.duration`
-(nanoseconds), `service.name` / `service.version` / `service.environment`, and `error.type` / `error.code` /
+(nanoseconds), `service.name` (the repo name, `Project-ActionHub`) / `service.version`, `app.schema` (the shared
+schema's version, `1`), `log.level` (`debug`, `info`, `warning` or `error`: `CRITICAL` is written as `error`), and
+`error.type` / `error.code` /
 `error.message` / `error.stack_trace`. Up to 10 extra details go in `app.metadataKey1Name` / `app.metadataKey1Value`
 … `app.metadataKey10Value`; `app.metadataDropped` counts any beyond 10.
 

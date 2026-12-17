@@ -135,7 +135,7 @@ def test_run_claimed_executes_with_the_run_s_own_log_files(tmp_path: Path) -> No
 
     # Assert
     assert (code, app.queue.get(run.run_id).status) == (EXIT_OK, RunStatus.SUCCEEDED)
-    assert (app.config.paths.logs_dir / "runs" / f"{run.run_id}.log").stat().st_size > 0
+    assert (app.config.paths.logs_dir / f"{run.run_id}.log").stat().st_size > 0
     assert not (app.config.paths.logs_dir / "app.log").exists()
 
 

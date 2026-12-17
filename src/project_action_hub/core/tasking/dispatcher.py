@@ -24,7 +24,7 @@ from datetime import timedelta
 from pathlib import Path
 from typing import Protocol
 
-from project_action_hub.core.logging import ErrorCode, LogContext
+from project_action_hub.core.logging import RUN_LOG_PATTERNS, ErrorCode, LogContext
 from project_action_hub.core.processes import kill_recorded
 from project_action_hub.core.tasking.engine import Engine
 from project_action_hub.core.tasking.locks import FileLock, is_locked, release_all
@@ -269,7 +269,7 @@ class Dispatcher:
         config = self.engine.config
         removed = self.engine.store.prune(older_than_days=config.settings.tasks.history_keep_days)
         cutoff = self.engine.clock.now() - timedelta(days=config.settings.logging.retention_days)
-        logs = remove_older(config.paths.logs_dir / "runs", cutoff.timestamp(), ("*.log", "*.jsonl"))
+        logs = remove_older(config.paths.logs_dir, cutoff.timestamp(), RUN_LOG_PATTERNS)
         locks = remove_older(
             self.engine.locks.root / "runs",
             self.engine.clock.now().timestamp() - STALE_LOCK_SECONDS,
