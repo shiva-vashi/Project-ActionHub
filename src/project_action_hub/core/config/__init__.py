@@ -4,6 +4,7 @@ from project_action_hub.core.config.loader import LoadedConfig, load_config
 from project_action_hub.core.config.models import (
     AppSettings,
     Environment,
+    HubSettings,
     LoggingSettings,
     PathsSettings,
     ServerSettings,
@@ -16,6 +17,7 @@ __all__ = [
     "AppPaths",
     "AppSettings",
     "Environment",
+    "HubSettings",
     "LoadedConfig",
     "LoggingSettings",
     "PathsSettings",

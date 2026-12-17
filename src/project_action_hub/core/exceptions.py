@@ -23,3 +23,11 @@ class InvalidRunStateError(AppError):
 
 class UnknownTaskError(AppError):
     """No task is registered under the given name."""
+
+
+class RepoCatalogError(AppError):
+    """The task contract's repos.json or validator can't be read, or repos.json doesn't follow the contract."""
+
+
+class RepoNotFoundError(AppError):
+    """No onboarded repository has the given name."""

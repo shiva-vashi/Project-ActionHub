@@ -1,6 +1,6 @@
 ---
 title: Running the app
-last_updated: 2026-12-12
+last_updated: 2026-12-17
 ---
 
 # Running the app
@@ -25,6 +25,7 @@ Control blocks the `.venv\Scripts\project-action-hub.exe` launcher, use `uv run 
 | Command | Does |
 |---|---|
 | `tasks` | list the tasks, their inputs and options |
+| `repos [--json]` | list the onboarded repositories and their tasks; a repository whose manifest can't be used shows its problems, and the command exits `1` |
 | `run TASK [-p key=value ...] [--params JSON] [--scope S ...] [--priority N] [--dry-run]` | queue a run (one per `--scope`); a `-p` value is JSON when it parses, else text |
 | `run TASK ... --now` | queue it and run it in this process now, taking the lock slots here; if they're busy the run stays queued for a worker |
 | `run TASK ... --wait [--timeout S]` | queue it and wait for a worker to finish it |

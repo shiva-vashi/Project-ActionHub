@@ -40,6 +40,7 @@ BASE: dict[str, Any] = {
         "allowed_hosts": ["127.0.0.1", "localhost", "testserver"],
         "api_token": "",
     },
+    "hub": {"contract_dir": "contract"},
 }
 
 

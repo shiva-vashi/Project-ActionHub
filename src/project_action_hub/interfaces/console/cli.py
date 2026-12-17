@@ -118,6 +118,23 @@ def list_tasks() -> None:
         typer.echo(f"{'':<20} inputs: {inputs}" + (f"; {', '.join(flags)}" if flags else ""))
 
 
+@cli.command("repos")
+def list_repos(ctx: typer.Context, as_json: Annotated[bool, typer.Option("--json", help="Print JSON")] = False) -> int:
+    """List the onboarded repositories and their tasks. Exits 1 when a repository's manifest can't be used."""
+    repos = _options(ctx).open().repos.repos()
+    if as_json:
+        typer.echo(_json([dataclasses.asdict(repo) for repo in repos]))
+    else:
+        for repo in repos:
+            typer.echo(f"{repo.name}  ({repo.path})")
+            typer.echo(f"  {repo.description}" if repo.ok else "  manifest can't be used:")
+            for problem in repo.problems:
+                typer.echo(f"    {problem}")
+            for task in repo.tasks:
+                typer.echo(f"  {task.name:<24} {task.description}")
+    return EXIT_OK if all(repo.ok for repo in repos) else EXIT_FAILED
+
+
 @cli.command("run")
 def run(  # noqa: PLR0913, PLR0917 - typer passes one parameter per option
     ctx: typer.Context,

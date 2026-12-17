@@ -4,7 +4,7 @@ Declare a task with @REGISTRY.task(...): its name, its inputs (a pydantic model)
 wires services to an ops feature; the work itself lives in ops/.
 
 The interfaces never touch the engine directly: they call open_app() and then the App's queue, run_here(),
-wait_for(), run_worker() or backup_database().
+wait_for(), run_worker() or backup_database(). The App's repos lists the onboarded repositories and their tasks.
 """
 
 import os
@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from project_action_hub.bootstrap import build_services
+from project_action_hub.bootstrap import build_repo_catalog, build_services
 from project_action_hub.core.clock import Clock
 from project_action_hub.core.config import LoadedConfig, load_config
 from project_action_hub.core.config.loader import CONFIG_DIR_VARIABLE, ENVIRONMENT_VARIABLE
@@ -40,6 +40,7 @@ from project_action_hub.core.tasking import (
 )
 from project_action_hub.core.tasking.locks import FileLock
 from project_action_hub.ops.reports import WordCountParams, run_word_count
+from project_action_hub.services.repos import RepoCatalog
 
 REGISTRY = TaskRegistry()
 
@@ -69,6 +70,7 @@ class App:
     config: LoadedConfig
     engine: Engine
     queue: TaskQueue
+    repos: RepoCatalog
 
 
 def read_config(
@@ -103,7 +105,7 @@ def open_app(  # noqa: PLR0913 - every option is a keyword with a default
             environment=config.environment.value,
             console_level=console_level,
         )
-    return App(config=config, engine=engine, queue=TaskQueue(engine))
+    return App(config=config, engine=engine, queue=TaskQueue(engine), repos=build_repo_catalog(config, clock=clock))
 
 
 def run_here(app: App, run_id: str) -> int:

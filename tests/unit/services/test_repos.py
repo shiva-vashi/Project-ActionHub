@@ -1,0 +1,235 @@
+"""Tests for RepoCatalog: reading repos.json and each onboarded repository's task manifest."""
+
+from datetime import UTC, datetime
+from pathlib import Path
+
+import pytest
+
+from helpers.clock import FakeClock
+from helpers.repos import manifest, repo_entry, write_contract_dir, write_repo, write_repos
+from project_action_hub.core.exceptions import RepoCatalogError, RepoNotFoundError, UnknownTaskError
+from project_action_hub.services.repos import RepoCatalog
+
+
+@pytest.fixture
+def contract_dir(tmp_path: Path) -> Path:
+    return write_contract_dir(tmp_path / "contract")
+
+
+def catalog_with(contract_dir: Path, *entries: dict[str, object], clock: FakeClock | None = None) -> RepoCatalog:
+    write_repos(contract_dir, list(entries))
+    return RepoCatalog(contract_dir, clock=clock)
+
+
+def test_repos_valid_manifest_loads_tasks(contract_dir: Path, tmp_path: Path) -> None:
+    # Arrange
+    root = write_repo(tmp_path / "video-maker", manifest())
+    catalog = catalog_with(contract_dir, repo_entry(root))
+
+    # Act
+    repos = catalog.repos()
+
+    # Assert
+    assert len(repos) == 1
+    repo = repos[0]
+    assert repo.ok
+    assert repo.name == "Video-Maker"
+    assert repo.path == root
+    assert repo.description == "Makes and uploads videos."
+    assert repo.onboarded == "2026-12-17"
+    assert repo.manifest is not None
+    assert [task.name for task in repo.tasks] == ["create-playlist", "status"]
+
+
+def test_repos_task_fields_come_from_the_manifest(contract_dir: Path, tmp_path: Path) -> None:
+    # Arrange
+    catalog = catalog_with(contract_dir, repo_entry(write_repo(tmp_path / "video-maker", manifest())))
+
+    # Act
+    playlist = catalog.get("Video-Maker").task("create-playlist")
+    status = catalog.get("Video-Maker").task("status")
+
+    # Assert
+    assert playlist.category == "publishing"
+    assert playlist.required == ("name",)
+    assert playlist.rules == ("tone needs name",)
+    assert set(playlist.inputs["properties"]) == {"name", "tone"}
+    assert (playlist.exclusive, playlist.supports_dry_run, playlist.prints_only) == (True, True, False)
+    assert (status.category, status.required, status.rules) == (None, (), ())
+    assert (status.exclusive, status.supports_dry_run, status.prints_only) == (False, False, True)
+
+
+def test_repos_missing_manifest_is_a_problem_and_others_still_load(contract_dir: Path, tmp_path: Path) -> None:
+    # Arrange
+    missing = tmp_path / "missing"
+    missing.mkdir()
+    good = write_repo(tmp_path / "good", manifest("Good"))
+    catalog = catalog_with(contract_dir, repo_entry(missing, name="Missing"), repo_entry(good, name="Good"))
+
+    # Act
+    broken, loaded = catalog.repos()
+
+    # Assert
+    assert not broken.ok
+    assert broken.tasks == ()
+    assert broken.manifest is None
+    assert "doesn't exist" in broken.problems[0]
+    assert loaded.ok
+
+
+@pytest.mark.parametrize(
+    ("document", "expected"),
+    [
+        pytest.param("{not json", "can't be read", id="not-json"),
+        pytest.param({"schema_version": "1"}, "'app' is a required property", id="breaks-schema"),
+        pytest.param(manifest("Someone-Else"), "app.name is 'Someone-Else'", id="name-mismatch"),
+    ],
+)
+def test_repos_unusable_manifest_lists_the_problem(
+    contract_dir: Path, tmp_path: Path, document: object, expected: str
+) -> None:
+    # Arrange
+    catalog = catalog_with(contract_dir, repo_entry(write_repo(tmp_path / "video-maker", document)))
+
+    # Act
+    repo = catalog.get("Video-Maker")
+
+    # Assert
+    assert not repo.ok
+    assert any(expected in problem for problem in repo.problems), repo.problems
+
+
+def test_repos_manifest_rule_beyond_the_schema_is_a_problem(contract_dir: Path, tmp_path: Path) -> None:
+    # Arrange: a dry run with no invoke.dry_run_args passes the schema but breaks validate.py's own rules
+    document = manifest()
+    del document["invoke"]["dry_run_args"]
+    catalog = catalog_with(contract_dir, repo_entry(write_repo(tmp_path / "video-maker", document)))
+
+    # Act
+    repo = catalog.get("Video-Maker")
+
+    # Assert
+    assert repo.problems == ("tasks/create-playlist: supports_dry_run is true, but invoke.dry_run_args is empty",)
+
+
+def test_repos_manifest_outside_the_repository_is_refused(contract_dir: Path, tmp_path: Path) -> None:
+    # Arrange: the manifest file exists, but only by leaving the repository folder
+    write_repo(tmp_path, manifest(), manifest_file="outside.json")
+    root = tmp_path / "video-maker"
+    root.mkdir()
+    catalog = catalog_with(contract_dir, repo_entry(root, manifest_file="../outside.json"))
+
+    # Act
+    repo = catalog.get("Video-Maker")
+
+    # Assert
+    assert repo.problems == ("manifest '../outside.json' is outside the repository",)
+
+
+def test_repos_relative_path_is_refused(contract_dir: Path) -> None:
+    # Arrange
+    entry = repo_entry(Path("video-maker"))
+    catalog = catalog_with(contract_dir, entry)
+
+    # Act
+    repo = catalog.get("Video-Maker")
+
+    # Assert
+    assert repo.problems == ("path 'video-maker' isn't absolute",)
+
+
+def test_repos_empty_list_loads_no_repos(contract_dir: Path) -> None:
+    # Act
+    repos = RepoCatalog(contract_dir).repos()
+
+    # Assert
+    assert repos == ()
+
+
+def test_get_unknown_repo_raises(contract_dir: Path) -> None:
+    # Arrange
+    catalog = RepoCatalog(contract_dir)
+
+    # Act / Assert
+    with pytest.raises(RepoNotFoundError, match="No onboarded repository 'Nope'"):
+        catalog.get("Nope")
+
+
+def test_task_unknown_name_raises(contract_dir: Path, tmp_path: Path) -> None:
+    # Arrange
+    repo = catalog_with(contract_dir, repo_entry(write_repo(tmp_path / "video-maker", manifest()))).get("Video-Maker")
+
+    # Act / Assert
+    with pytest.raises(UnknownTaskError, match="Video-Maker has no task 'nope'"):
+        repo.task("nope")
+
+
+def test_repos_loads_once_until_reloaded(contract_dir: Path, tmp_path: Path) -> None:
+    # Arrange
+    clock = FakeClock()
+    root = write_repo(tmp_path / "video-maker", manifest())
+    catalog = catalog_with(contract_dir, repo_entry(root), clock=clock)
+    first = catalog.snapshot()
+    document = manifest()
+    document["app"]["description"] = "Changed."
+    write_repo(root, document)
+    clock.advance(60)
+
+    # Act
+    cached = catalog.get("Video-Maker").description
+    reloaded = catalog.reload()
+
+    # Assert
+    assert cached == "Makes and uploads videos."
+    assert reloaded.repos[0].description == "Changed."
+    assert first.loaded_at == datetime(2026, 12, 12, 10, 0, tzinfo=UTC)
+    assert reloaded.loaded_at == datetime(2026, 12, 12, 10, 1, tzinfo=UTC)
+
+
+def test_reload_broken_repos_file_raises_and_keeps_the_last_catalog(contract_dir: Path, tmp_path: Path) -> None:
+    # Arrange
+    catalog = catalog_with(contract_dir, repo_entry(write_repo(tmp_path / "video-maker", manifest())))
+    catalog.reload()
+    (contract_dir / "repos.json").write_text('{"schema_version": "2", "repos": []}', encoding="utf-8")
+
+    # Act
+    with pytest.raises(RepoCatalogError, match="breaks the contract"):
+        catalog.reload()
+
+    # Assert
+    assert [repo.name for repo in catalog.repos()] == ["Video-Maker"]
+
+
+def test_reload_repo_listed_twice_raises(contract_dir: Path, tmp_path: Path) -> None:
+    # Arrange
+    root = write_repo(tmp_path / "video-maker", manifest())
+    catalog = catalog_with(contract_dir, repo_entry(root), repo_entry(root))
+
+    # Act / Assert
+    with pytest.raises(RepoCatalogError, match="'Video-Maker' is listed twice"):
+        catalog.reload()
+
+
+@pytest.mark.parametrize(
+    ("remove", "expected"),
+    [
+        pytest.param("repos.json", "can't be read", id="no-repos-file"),
+        pytest.param("validate.py", "validator .* is missing", id="no-validator"),
+    ],
+)
+def test_reload_missing_contract_file_raises(contract_dir: Path, remove: str, expected: str) -> None:
+    # Arrange
+    (contract_dir / remove).unlink()
+
+    # Act / Assert
+    with pytest.raises(RepoCatalogError, match=expected):
+        RepoCatalog(contract_dir).reload()
+
+
+def test_reload_validator_that_fails_to_import_raises(contract_dir: Path) -> None:
+    # Arrange
+    (contract_dir / "validate.py").write_text("raise RuntimeError('broken')\n", encoding="utf-8")
+
+    # Act / Assert
+    with pytest.raises(RepoCatalogError, match="can't be loaded: broken"):
+        RepoCatalog(contract_dir).reload()

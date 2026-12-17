@@ -7,6 +7,7 @@ import pytest
 
 from helpers.app import clear_app_environment, make_config_dir
 from helpers.engine import build_registry
+from helpers.repos import manifest, repo_entry, write_contract_dir, write_repo
 from project_action_hub import tasks
 from project_action_hub.core.tasking import EXIT_BUSY, EXIT_CANCELLED, EXIT_FAILED, EXIT_OK, RunRecord, RunStatus
 from project_action_hub.interfaces import console
@@ -47,6 +48,67 @@ def test_help_and_no_command_exit_cleanly(capsys: pytest.CaptureFixture[str]) ->
     assert "worker" in out
     assert "run-claimed" not in out  # hidden
     assert console.main([]) != EXIT_OK
+
+
+def test_repos_lists_repositories_and_their_tasks(
+    config_dir: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Arrange: hub.contract_dir is "contract", relative to the project folder (the config folder's parent)
+    root = write_repo(tmp_path / "video-maker", manifest())
+    write_contract_dir(config_dir.parent / "contract", [repo_entry(root)])
+
+    # Act
+    code = cli(config_dir, "repos")
+
+    # Assert
+    out = capsys.readouterr().out
+    assert code == EXIT_OK
+    assert "Video-Maker" in out
+    assert "Makes and uploads videos." in out
+    assert "create-playlist" in out
+
+
+def test_repos_broken_manifest_shows_problems_and_fails(
+    config_dir: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Arrange
+    root = tmp_path / "video-maker"
+    root.mkdir()
+    write_contract_dir(config_dir.parent / "contract", [repo_entry(root)])
+
+    # Act
+    code = cli(config_dir, "repos")
+
+    # Assert
+    out = capsys.readouterr().out
+    assert code == EXIT_FAILED
+    assert "manifest can't be used:" in out
+    assert "doesn't exist" in out
+
+
+def test_repos_json_prints_every_field(config_dir: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    # Arrange
+    root = write_repo(tmp_path / "video-maker", manifest())
+    write_contract_dir(config_dir.parent / "contract", [repo_entry(root)])
+
+    # Act
+    code = cli(config_dir, "repos", "--json")
+
+    # Assert
+    loaded = json.loads(capsys.readouterr().out)
+    assert code == EXIT_OK
+    assert loaded[0]["name"] == "Video-Maker"
+    assert loaded[0]["problems"] == []
+    assert [task["name"] for task in loaded[0]["tasks"]] == ["create-playlist", "status"]
+
+
+def test_repos_without_contract_folder_fails(config_dir: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    # Act
+    code = cli(config_dir, "repos")
+
+    # Assert
+    assert code == EXIT_FAILED
+    assert "contract validator" in capsys.readouterr().err
 
 
 def test_tasks_lists_inputs_and_flags(config_dir: Path, capsys: pytest.CaptureFixture[str]) -> None:

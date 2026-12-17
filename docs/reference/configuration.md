@@ -1,6 +1,6 @@
 ---
 title: Configuration
-last_updated: 2026-12-12
+last_updated: 2026-12-17
 ---
 
 # Configuration
@@ -123,6 +123,14 @@ Where the API and the web UI listen: see [Running the app](../operations/running
 | `web_port` | `8001` | the web UI's port |
 | `allowed_hosts` | `["127.0.0.1", "localhost"]` | `Host` headers served; also the origins the web UI accepts forms from |
 | `api_token` | `""` | bearer token the API requires when set; a secret, so set it in `secrets.json` or with `APP__SERVER__API_TOKEN` |
+
+### `hub`
+
+Where ActionHub finds the onboarded repositories: see [Task contract](task-contract.md#how-actionhub-reads-the-repositories).
+
+| Key | Default (`config.json`) | Meaning |
+|---|---|---|
+| `contract_dir` | `"contract"` | the folder with `repos.json`, the schemas and `validate.py`; relative to the project folder (the config folder's parent), or absolute |
 
 ## Adding a setting
 

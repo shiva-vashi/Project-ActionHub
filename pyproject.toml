@@ -20,6 +20,8 @@ dependencies = [
     "uvicorn>=0.56",
     "jinja2>=3.1.6",
     "python-multipart>=0.0.34",
+    # Checks onboarded repos' task manifests (contract/validate.py)
+    "jsonschema>=4.25",
 ]
 
 [project.scripts]

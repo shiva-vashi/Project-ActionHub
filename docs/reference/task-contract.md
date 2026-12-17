@@ -47,6 +47,35 @@ sequenceDiagram
     Hub->>Hub: Map the exit code to the run's outcome
 ```
 
+## How ActionHub reads the repositories
+
+ActionHub finds the contract in the folder `hub.contract_dir` names (`contract` by default; see
+[Configuration](configuration.md#hub)). On first use, and on every reload, it:
+
+1. Reads `repos.json` and checks it with `validate.py repos`.
+2. Reads each repository's manifest at `path` / `manifest`.
+3. Checks the manifest with `validate.py manifest`, and checks that its `app.name` matches the `name` in `repos.json`.
+
+A repository it can't use stays in the list with its problems and no tasks. The other repositories load as usual.
+These make a repository unusable:
+
+- `path` isn't absolute.
+- `manifest` points outside the repository.
+- The manifest is missing, isn't JSON, or breaks the contract.
+- The manifest's `app.name` differs from the repository's `name`.
+
+A broken `repos.json` or a missing `validate.py` stops the whole load. A reload that fails keeps the repositories
+loaded before it.
+
+Run `project-action-hub repos` to see what ActionHub reads. It exits `1` when any repository is unusable:
+
+```text
+Project-Rudra  (D:\Work\Orgs\shiva-vashi\Project-Rudra)
+  Automated video pipeline: topics, script, voiceover, images, video, and YouTube upload.
+  create-playlist          Create a playlist: topics.json, the YouTube playlist, and a gallery folder
+  ...
+```
+
 ## The task manifest
 
 Each app commits `task-manifest.json` at its repository root. The app generates it from its own task registry, and a

@@ -68,9 +68,17 @@ class ServerSettings(Section):
     api_token: str  # bearer token the API requires when set; a secret: secrets.json or APP__SERVER__API_TOKEN
 
 
+class HubSettings(Section):
+    """Where ActionHub finds the task contract: the folder with repos.json, the schemas and validate.py. Relative to
+    the project folder (the config folder's parent), or absolute."""
+
+    contract_dir: str = Field(min_length=1)
+
+
 class Settings(Section):
     app: AppSettings
     paths: PathsSettings
     logging: LoggingSettings
     tasks: TasksSettings
     server: ServerSettings
+    hub: HubSettings
