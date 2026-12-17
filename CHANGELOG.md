@@ -42,6 +42,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Changed
 
+- README rewritten: what ActionHub does, a flow diagram, quick start, onboarding steps, a docs table and badges; the
+  package description in `pyproject.toml` now describes ActionHub instead of the template.
 - The web UI's runs page moved from `/` to `/runs`; `/` now lists the onboarded repositories
   ([Running the app](docs/operations/running.md#web-ui)).
 - `repo-task` is internal: `tasks`, the API's `GET /tasks` and the web UI's run form no longer list it, and

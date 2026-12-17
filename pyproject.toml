@@ -6,7 +6,7 @@
 [project]
 name = "project-action-hub"
 version = "1.0.0"
-description = "Python application template: layered config, traceable logging, and a queued, locked task runner."
+description = "Self-hosted task portal: runs every onboarded repository's command-line tasks through one queue, with a web UI, console and API."
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.14"
