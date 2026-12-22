@@ -9,6 +9,7 @@ queue_repo_task() queues a run of one of them (the repo-task task), repo_progres
 repo_output_tail() and repo_output_text() read what its command printed. repo_runs(), last_repo_runs() and
 last_task_runs() find a repository's latest runs, queued ones included. worker_count() says whether queued runs will
 start, and an interface calls record_dead_runs() before it reads runs, so none that died shows as running.
+send_test_alerts() needs only the config, from read_config().
 """
 
 import os
@@ -26,15 +27,18 @@ from pathlib import Path
 from typing import Any
 
 from project_action_hub.bootstrap import (
+    WEBHOOK_TIMEOUT_SECONDS,
+    build_alert_delivery,
     build_repo_catalog,
     build_repo_run_store,
     build_repo_run_tools,
+    build_webhook_sender,
 )
 from project_action_hub.core.clock import Clock
 from project_action_hub.core.config import LoadedConfig, load_config
 from project_action_hub.core.config.loader import CONFIG_DIR_VARIABLE, DEFAULT_ENVIRONMENT, ENVIRONMENT_VARIABLE
 from project_action_hub.core.db import MigrationSource, database_path
-from project_action_hub.core.exceptions import OutputNotFoundError
+from project_action_hub.core.exceptions import ConfigError, OutputNotFoundError
 from project_action_hub.core.logging import LogContext, configure_logging, configure_run_logging
 from project_action_hub.core.tasking import (
     EXIT_BUSY,
@@ -53,6 +57,7 @@ from project_action_hub.core.tasking import (
 )
 from project_action_hub.core.tasking.locks import CONSOLE_WORKER_PREFIX, WORKER_LOCK_WAIT_SECONDS, FileLock
 from project_action_hub.ops import repo_tasks
+from project_action_hub.ops.alerts import AlertTestResult, send_test
 from project_action_hub.ops.repo_tasks import (
     REPO_TASK,
     OutputStream,
@@ -71,6 +76,7 @@ __all__ = [
     "REGISTRY",
     "REPO_TASK",
     "RUN_CLAIMED_COMMAND",
+    "AlertTestResult",
     "App",
     "OutputStream",
     "Repo",
@@ -93,6 +99,7 @@ __all__ = [
     "run_claimed",
     "run_here",
     "run_worker",
+    "send_test_alerts",
     "wait_for",
     "worker_command",
     "worker_count",
@@ -322,10 +329,22 @@ def child_environment(config: LoadedConfig, environ: Mapping[str, str] | None = 
 
 
 def run_worker(app: App, stop: threading.Event, *, ctx: LogContext, command: Sequence[str] | None = None) -> None:
-    """Start queued runs, each in its own process, until `stop` is set. Runs still going then keep running and
-    record their own result."""
+    """Start queued runs, each in its own process, and send the alerts of runs that ended, until `stop` is set. Runs
+    still going then keep running and record their own result."""
     launcher = SubprocessLauncher(list(command or child_command()), env=child_environment(app.config))
-    Dispatcher(engine=app.engine, launcher=launcher, log=ctx).run_forever(stop)
+    alerts = build_alert_delivery(app.config, log=ctx, clock=app.engine.clock)
+    try:
+        Dispatcher(engine=app.engine, launcher=launcher, log=ctx, on_tick=(alerts.tick,)).run_forever(stop)
+    finally:
+        alerts.stop(WEBHOOK_TIMEOUT_SECONDS)
+
+
+def send_test_alerts(config: LoadedConfig) -> list[AlertTestResult]:
+    """Send a test message to every enabled alert service now, without a worker. Raises ConfigError when none is."""
+    webhooks = config.settings.alerts.webhooks
+    if not webhooks:
+        raise ConfigError("No alerts are enabled: set alerts.discord.enabled or alerts.slack.enabled")
+    return send_test(webhooks, build_webhook_sender())
 
 
 def run_claimed(run_id: str, *, environ: Mapping[str, str] | None = None, registry: TaskRegistry | None = None) -> int:

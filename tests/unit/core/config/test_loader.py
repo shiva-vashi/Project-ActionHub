@@ -305,7 +305,7 @@ def test_describe_lists_every_setting_with_source_and_masks_secrets(tmp_path: Pa
     # Assert
     assert 'logging.level = "DEBUG"  (configs/config.dev.json)' in lines
     assert 'app.name = "test-app"  (configs/config.json)' in lines
-    assert len(lines) == 26
+    assert len(lines) == 33
 
 
 def test_is_secret_key_names_with_secret_words_return_true() -> None:

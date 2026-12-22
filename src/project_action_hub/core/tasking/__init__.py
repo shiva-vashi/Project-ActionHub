@@ -1,5 +1,6 @@
 """Task engine: the registry, the SQLite queue, lock slots, the run executor and the worker's dispatcher."""
 
+from project_action_hub.core.tasking.alerts import AlertOutbox, RunAlert
 from project_action_hub.core.tasking.context import Step, TaskContext, run_steps
 from project_action_hub.core.tasking.dispatcher import (
     Dispatcher,
@@ -27,11 +28,13 @@ __all__ = [
     "EXIT_CRASHED",
     "EXIT_FAILED",
     "EXIT_OK",
+    "AlertOutbox",
     "Dispatcher",
     "Engine",
     "InvalidRequestError",
     "Launcher",
     "NoParams",
+    "RunAlert",
     "RunProcess",
     "RunRecord",
     "RunStatus",

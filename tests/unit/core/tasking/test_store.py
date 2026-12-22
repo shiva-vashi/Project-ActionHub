@@ -217,7 +217,7 @@ def test_initialize_upgrades_a_database_whose_queued_run_has_no_lock_key(tmp_pat
     claimed = store.claim("run-old", worker_id="w1", host="h")
 
     # Assert
-    assert applied == ["core/0002_task_runs_lock_key.sql"]
+    assert applied == ["core/0002_task_runs_lock_key.sql", "core/0003_run_alerts.sql"]
     assert claimed is not None
     assert (claimed.status, claimed.lock_key) == (RunStatus.RUNNING, "")
 

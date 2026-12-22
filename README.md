@@ -22,6 +22,7 @@ writing events to a file. That agreement is the [task contract](docs/reference/t
 - **Queues everything**: priorities, per-repo exclusive locks, retries and any number of workers sharing one queue.
 - **Shows live progress**: done/total, items, log lines and the command's output, in the web UI, the console
   (`show RUN_ID`, `output RUN_ID`) and the API.
+- **Sends an alert** to Discord or Slack when a run fails for good, if you turn it on.
 - **Three ways in**: web UI, console and a JSON HTTP API (token-protected; FastAPI docs at `/docs`).
 
 ```mermaid
@@ -71,6 +72,7 @@ tasks and any problem with their manifests.
 | [Running the app](docs/operations/running.md) | Console, worker, API, web UI, scripts and scheduling |
 | [Task contract](docs/reference/task-contract.md) | Manifest and progress event schemas, how repos are read and run |
 | [Tasks](docs/operations/tasks.md) | Statuses, retries, timeouts, cancelling |
+| [Alerts](docs/operations/alerts.md) | Discord and Slack messages about failed runs |
 | [Configuration](docs/reference/configuration.md) | Config layers, environments and every setting |
 | [Logging](docs/operations/logging.md) | Log files and tracking IDs |
 | [Development commands](docs/reference/development-commands.md) | Tests, lint, type checks: the same checks CI runs |

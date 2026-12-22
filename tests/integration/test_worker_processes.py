@@ -11,12 +11,14 @@ from pathlib import Path
 
 import pytest
 
+from helpers.alerts import DISCORD_URL, FakeSender
 from helpers.config import base_config, write_config_dir
 from helpers.engine import build_registry
 from project_action_hub.core.config import load_config
 from project_action_hub.core.logging import LogContext
 from project_action_hub.core.processes import KillReport, kill_recorded
 from project_action_hub.core.tasking import (
+    AlertOutbox,
     Dispatcher,
     Engine,
     RunStatus,
@@ -26,6 +28,7 @@ from project_action_hub.core.tasking import (
     reconcile_orphans,
 )
 from project_action_hub.core.tasking.locks import is_locked
+from project_action_hub.ops.alerts import AlertDelivery
 
 pytestmark = pytest.mark.integration
 
@@ -208,3 +211,37 @@ def test_run_of_a_killed_worker_is_abandoned_once_its_process_is_gone_too(tmp_pa
     record = engine.store.get(run.run_id)
     assert (workers_before, while_process_lives) == (1, RunStatus.RUNNING)
     assert (record.status, record.error_code) == (RunStatus.FAILED, "abandoned")
+
+
+def test_worker_sends_one_alert_for_each_failed_or_crashed_run_process(tmp_path: Path) -> None:
+    # Arrange: the run processes read the alert settings from the config files, and only the sender is a fake
+    files: dict[str, object] = {
+        "config.local.json": {"alerts": {"discord": {"enabled": True}}},
+        "secrets.json": {"alerts": {"discord": {"webhook_url": DISCORD_URL}}},
+    }
+    base = base_config()
+    base["tasks"]["poll_seconds"] = 0.05
+    folder = write_config_dir(tmp_path, files, base=base)
+    engine = open_engine(load_config(config_dir=folder, environ={}), build_registry())
+    ctx = LogContext.start("trk-alerts")
+    queue = TaskQueue(engine)
+    failed, crashed = queue.submit("fail", ctx=ctx), queue.submit("crash", ctx=ctx)
+    last = queue.submit("echo", {"text": "no alert"}, ctx=ctx)
+    sender = FakeSender()
+    outbox = AlertOutbox(engine.store.path, engine.clock)
+    alerts = AlertDelivery(outbox=outbox, settings=engine.config.settings.alerts, sender=sender, log=ctx)
+    launcher = SubprocessLauncher([sys.executable, str(RUN_CHILD), str(folder)])
+    worker = Dispatcher(engine, launcher, ctx, on_tick=(alerts.tick,))
+    worker.start()
+
+    # Act
+    wait_for(lambda: queue.get(last.run_id).finished and len(sender.posts) >= 2, worker)
+    worker.tick()
+    worker.stop()
+    alerts.stop(TIMEOUT)
+
+    # Assert
+    texts = [message["embeds"][0]["description"] for _, message in sender.posts]
+    assert len(texts) == 2
+    assert failed.run_id in texts[0]
+    assert crashed.run_id in texts[1]

@@ -2,6 +2,7 @@
 
 from project_action_hub.core.config.loader import LoadedConfig, load_config
 from project_action_hub.core.config.models import (
+    AlertsSettings,
     AppSettings,
     Environment,
     HubSettings,
@@ -14,6 +15,7 @@ from project_action_hub.core.config.models import (
 from project_action_hub.core.config.paths import AppPaths, ensure_folders, resolve_paths
 
 __all__ = [
+    "AlertsSettings",
     "AppPaths",
     "AppSettings",
     "Environment",

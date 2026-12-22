@@ -58,7 +58,8 @@ Copy-Item configs\secrets.template.json configs\secrets.json
 - To keep it outside the project, for example on a server, set `APP_SECRETS_FILE` to its path. The file must then
   exist, and `configs/secrets.json` is not read.
 - An environment variable (`APP__SERVER__API_TOKEN`) still wins over the file. `config.local.json` can also hold a
-  secret on a dev machine, but `secrets.json` wins over it.
+  secret on a dev machine, but `secrets.json` wins over it. A `webhook_url` is refused there: only `secrets.json` or an
+  `APP__` variable may hold one.
 - `config show` masks secret values and names the file that set them.
 
 **Adding a secret:** add the key with `""` to `configs/config.json` (and to its model, see below), and add it with
@@ -131,6 +132,19 @@ Where ActionHub finds the onboarded repositories: see [Task contract](task-contr
 | Key | Default (`config.json`) | Meaning |
 |---|---|---|
 | `contract_dir` | `"contract"` | the folder with `repos.json`, the schemas and `validate.py`; relative to the project folder (the config folder's parent), or absolute |
+
+### `alerts`
+
+Messages to Discord or Slack when a run fails for good: see [Alerts](../operations/alerts.md).
+
+| Key | Default (`config.json`) | Meaning |
+|---|---|---|
+| `discord.enabled`, `slack.enabled` | `false` | send alerts to that service; needs its `webhook_url` |
+| `discord.webhook_url` | `""` | `https://discord.com/api/webhooks/<id>/<token>` (also on `discordapp.com`, `ptb.` or `canary.discord.com`); a secret: `secrets.json` or `APP__ALERTS__DISCORD__WEBHOOK_URL` only |
+| `slack.webhook_url` | `""` | `https://hooks.slack.com/services/<team>/<app>/<token>`; a secret: `secrets.json` or `APP__ALERTS__SLACK__WEBHOOK_URL` only |
+| `on_success` | `false` | also send one for each run that succeeds |
+| `error_excerpt` | `false` | include up to 700 characters of the run's error. It can quote what your task printed, and it's sent to the service |
+| `base_url` | `""` | the web UI's address, for a link to the run's page; empty: no link |
 
 ## Adding a setting
 

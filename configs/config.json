@@ -43,5 +43,18 @@
   },
   "hub": {
     "contract_dir": "contract"
+  },
+  "alerts": {
+    "discord": {
+      "enabled": false,
+      "webhook_url": ""
+    },
+    "slack": {
+      "enabled": false,
+      "webhook_url": ""
+    },
+    "on_success": false,
+    "error_excerpt": false,
+    "base_url": ""
   }
 }

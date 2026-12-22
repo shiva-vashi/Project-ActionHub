@@ -4,10 +4,11 @@ The models have no defaults: configs/config.json holds every value, so nothing i
 fails at startup instead of silently taking a default.
 """
 
+import re
 from enum import StrEnum
-from typing import Literal
+from typing import ClassVar, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationInfo, field_validator
 
 
 class Environment(StrEnum):
@@ -17,9 +18,10 @@ class Environment(StrEnum):
 
 
 class Section(BaseModel):
-    """Base for every settings section: unknown keys are refused and values can't be changed after loading."""
+    """Base for every settings section: unknown keys are refused and values can't be changed after loading.
+    A validation error never quotes the value: it may be a secret."""
 
-    model_config = ConfigDict(extra="forbid", frozen=True)
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
 
 class AppSettings(Section):
@@ -75,6 +77,62 @@ class HubSettings(Section):
     contract_dir: str = Field(min_length=1)
 
 
+class WebhookSettings(Section):
+    """One service's webhook. Its URL is checked as a whole, so an enabled one can only be https on the service's own
+    hosts. The URL is a secret: secrets.json or an APP__ variable."""
+
+    url_pattern: ClassVar[re.Pattern[str]]
+    url_example: ClassVar[str]
+
+    enabled: bool
+    webhook_url: SecretStr
+
+    @field_validator("webhook_url")
+    @classmethod
+    def _check_url(cls, value: SecretStr, info: ValidationInfo) -> SecretStr:
+        if not info.data.get("enabled"):
+            return value
+        url = value.get_secret_value()
+        if not url:
+            raise ValueError("it's empty, but this alert is enabled")
+        if not cls.url_pattern.fullmatch(url):
+            raise ValueError(f"it isn't a webhook URL like {cls.url_example}")
+        return value
+
+
+class DiscordSettings(WebhookSettings):
+    url_pattern = re.compile(
+        r"https://(?:(?:ptb|canary)\.)?discord(?:app)?\.com/api/(?:v[0-9]+/)?webhooks/[0-9]+/[A-Za-z0-9_-]+"
+    )
+    url_example = "https://discord.com/api/webhooks/<id>/<token>"
+
+
+class SlackSettings(WebhookSettings):
+    url_pattern = re.compile(r"https://hooks\.slack\.com/services/[A-Za-z0-9]+/[A-Za-z0-9]+/[A-Za-z0-9]+")
+    url_example = "https://hooks.slack.com/services/<team>/<app>/<token>"
+
+
+class AlertsSettings(Section):
+    """Messages to a webhook when a run ends for good. The worker sends them."""
+
+    discord: DiscordSettings
+    slack: SlackSettings
+    on_success: bool  # also for runs that succeeded; failed ones always
+    error_excerpt: bool  # include the run's error, which can quote what the task printed
+    # The web UI's address, for a link to the run's page; "": no link.
+    base_url: str = Field(pattern=r"^(https?://[A-Za-z0-9.:\[\]-]+(/[A-Za-z0-9._~/-]*)?)?$")
+
+    @property
+    def webhooks(self) -> dict[str, SecretStr]:
+        """Service → its webhook URL, for the enabled ones."""
+        both: dict[str, WebhookSettings] = {"discord": self.discord, "slack": self.slack}
+        return {service: webhook.webhook_url for service, webhook in both.items() if webhook.enabled}
+
+    @property
+    def services(self) -> tuple[str, ...]:
+        return tuple(self.webhooks)
+
+
 class Settings(Section):
     app: AppSettings
     paths: PathsSettings
@@ -82,3 +140,4 @@ class Settings(Section):
     tasks: TasksSettings
     server: ServerSettings
     hub: HubSettings
+    alerts: AlertsSettings

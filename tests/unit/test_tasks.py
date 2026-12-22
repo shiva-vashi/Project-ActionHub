@@ -3,16 +3,18 @@
 import os
 import sqlite3
 import threading
+import time
 from contextlib import closing
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from helpers.alerts import FakeSender, alerts_environ
 from helpers.app import dead_run, make_app, make_config_dir, running_worker, write_output
 from helpers.engine import build_registry
 from helpers.repos import onboard_tool_repo, repo_entry, write_contract_dir, write_repo, write_tool_repo
-from project_action_hub import tasks
+from project_action_hub import bootstrap, tasks
 from project_action_hub.core.exceptions import OutputNotFoundError, RepoNotFoundError, UnknownTaskError
 from project_action_hub.core.logging import LogContext, shutdown_logging
 from project_action_hub.core.tasking import EXIT_BUSY, EXIT_OK, InvalidRequestError, RunStatus
@@ -215,6 +217,37 @@ def test_run_worker_starts_each_run_in_its_own_process(tmp_path: Path) -> None:
     assert record.status is RunStatus.SUCCEEDED
     assert record.pid not in (None, os.getpid())
     assert not worker.is_alive()
+
+
+def test_run_worker_sends_the_alert_of_a_run_the_console_found_dead(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Arrange: reading runs recorded the end, with no worker running; two workers start later
+    sender = FakeSender()
+    monkeypatch.setattr(bootstrap, "build_webhook_sender", lambda: sender)
+    folder = make_config_dir(tmp_path)
+    app = tasks.open_app(config_dir=folder, environ=alerts_environ("discord"), configure_logs=False)
+    run_id = dead_run(app, app.queue.submit("greet", ctx=CTX))
+    tasks.record_dead_runs(app, CTX)
+    sent_before = len(sender.posts)
+    stop = threading.Event()
+    workers = [threading.Thread(target=tasks.run_worker, args=(app, stop), kwargs={"ctx": CTX}) for _ in range(2)]
+
+    # Act
+    for worker in workers:
+        worker.start()
+    deadline = time.monotonic() + 30
+    while not sender.posts and time.monotonic() < deadline:
+        time.sleep(0.02)
+    time.sleep(0.3)  # several more passes of both
+    stop.set()
+    for worker in workers:
+        worker.join(30)
+
+    # Assert
+    assert sent_before == 0
+    assert len(sender.posts) == 1
+    assert run_id in sender.posts[0][1]["embeds"][0]["description"]
 
 
 def test_open_app_custom_registry_is_used(tmp_path: Path) -> None:

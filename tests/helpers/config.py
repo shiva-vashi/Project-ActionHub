@@ -41,6 +41,13 @@ BASE: dict[str, Any] = {
         "api_token": "",
     },
     "hub": {"contract_dir": "contract"},
+    "alerts": {
+        "discord": {"enabled": False, "webhook_url": ""},
+        "slack": {"enabled": False, "webhook_url": ""},
+        "on_success": False,
+        "error_excerpt": False,
+        "base_url": "",
+    },
 }
 
 

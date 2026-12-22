@@ -8,16 +8,20 @@ from project_action_hub.core.clock import Clock, SystemClock
 from project_action_hub.core.config import LoadedConfig
 from project_action_hub.core.config.paths import resolve
 from project_action_hub.core.db import database_path
-from project_action_hub.core.tasking import TaskContext
+from project_action_hub.core.logging import LogContext
+from project_action_hub.core.tasking import AlertOutbox, TaskContext
 from project_action_hub.core.tasking.engine import LOCKS_DIR
+from project_action_hub.ops.alerts import AlertDelivery
 from project_action_hub.ops.repo_tasks import RepoRunStore, RepoRunTools
 from project_action_hub.services.commands import ProcessRunner
 from project_action_hub.services.files import LocalFiles
 from project_action_hub.services.repos import RepoCatalog, load_validator, read_snapshot
+from project_action_hub.services.webhooks import HttpWebhookSender, WebhookSender
 
 MANIFESTS_DIR = "manifests"  # <metadata_dir>/manifests: the catalog's copy of each usable manifest
 REPO_LOCKS_DIR = "repos"  # <metadata_dir>/locks/repos: each repository's run lock
 COMMAND_POLL_SECONDS = 0.2
+WEBHOOK_TIMEOUT_SECONDS = 10.0
 
 
 @dataclass(frozen=True)
@@ -59,4 +63,18 @@ def build_repo_run_tools(ctx: TaskContext, repo: str) -> RepoRunTools:
         locks_dir=config.paths.metadata_dir / LOCKS_DIR / REPO_LOCKS_DIR,
         timeout_seconds=config.settings.tasks.timeout_seconds,
         environ=dict(os.environ),
+    )
+
+
+def build_webhook_sender() -> WebhookSender:
+    return HttpWebhookSender(timeout_seconds=WEBHOOK_TIMEOUT_SECONDS)
+
+
+def build_alert_delivery(config: LoadedConfig, *, log: LogContext, clock: Clock | None = None) -> AlertDelivery:
+    """What the worker sends queued alerts with."""
+    return AlertDelivery(
+        outbox=AlertOutbox(database_path(config.paths.metadata_dir), clock or SystemClock()),
+        settings=config.settings.alerts,
+        sender=build_webhook_sender(),
+        log=log,
     )

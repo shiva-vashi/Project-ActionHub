@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from helpers.alerts import DISCORD_URL, SECRET, FakeSender, alerts_environ
 from helpers.app import clear_app_environment, dead_run, make_config_dir, running_worker, write_output
 from helpers.engine import build_registry
 from helpers.repos import manifest, onboard_tool_repo, repo_entry, write_contract_dir, write_repo
@@ -644,3 +645,43 @@ def test_dead_run_is_printed_as_abandoned(config_dir: Path, capsys: pytest.Captu
     assert run_id in out
     assert "FAILED" in out
     assert "[abandoned]" in out
+
+
+# Alerts
+
+
+def test_alerts_test_none_enabled_is_refused(config_dir: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    # Act
+    code = cli(config_dir, "alerts", "test")
+
+    # Assert
+    assert code == EXIT_FAILED
+    assert "No alerts are enabled" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("error", "expected", "said"),
+    [("", EXIT_OK, "discord: sent\n"), ("the service answered HTTP 404", EXIT_FAILED, "discord: failed: the service")],
+)
+def test_alerts_test_reports_the_outcome_without_the_url(  # noqa: PLR0913, PLR0917 - two fixtures and three parameters
+    config_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    error: str,
+    expected: int,
+    said: str,
+) -> None:
+    # Arrange
+    sender = FakeSender(error)
+    monkeypatch.setattr(tasks, "build_webhook_sender", lambda: sender)
+    for name, value in alerts_environ("discord").items():
+        monkeypatch.setenv(name, value)
+
+    # Act
+    code = cli(config_dir, "alerts", "test")
+
+    # Assert
+    captured = capsys.readouterr()
+    assert (code, sender.urls) == (expected, [DISCORD_URL])
+    assert captured.out.startswith(said)
+    assert SECRET not in captured.out + captured.err

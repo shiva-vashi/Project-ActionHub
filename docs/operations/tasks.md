@@ -24,6 +24,8 @@ kept in SQLite (`<metadata_dir>/app.db`), so the queue and the history survive r
 `error_code` on a finished run uses the codes in [Logging](logging.md#error-codes), plus `cancelled` and
 `abandoned`.
 
+A run that ends as `failed` can send a message to Discord or Slack: see [Alerts](alerts.md).
+
 ## Order and slots
 
 - The next run is the queued, ready run with the **highest priority**, then the **oldest**, then the first queued.
@@ -162,6 +164,7 @@ Two cases to know about:
 |---|---|
 | `task_runs` | run: task, params, scope, tracking ID, priority, lock key, status, attempt, times, worker, PID, exit code, error, result |
 | `task_steps` | step of an attempt: name, status, start and finish times, error |
+| `run_alerts` | [alert](alerts.md) waiting to be sent, for a run and a service: when the run ended, tries, next try. The row is deleted once the alert is sent, given up or dropped, or with its run |
 | `repo_runs` | repository task run (latest attempt): repository, task, command line, done and total, reported outcome, exit code, outcome |
 | `repo_run_items` | item a repository task run worked on: name, status, times, error |
 | `repo_run_logs` | line for the run's page: the events' messages and errors, and what ActionHub noticed |

@@ -92,6 +92,7 @@ class Dispatcher:
     host: str = field(default_factory=socket.gethostname)
     monotonic: Callable[[], float] = time.monotonic
     kill_recorded: KillRecorded = kill_recorded  # kills the programs in a run's pids file
+    on_tick: Sequence[Callable[[], None]] = ()  # other periodic work, called at each pass: must not block or raise
     children: dict[str, _Child] = field(default_factory=dict)
     _worker_lock: FileLock | None = None
     _last_housekeeping: float | None = None
@@ -128,12 +129,14 @@ class Dispatcher:
 
     def tick(self) -> None:
         """One pass: reap finished children, enforce timeouts and cancels, clean up after dead workers, start
-        what can start."""
+        what can start, then the other periodic work."""
         self._reap()
         self._watch()
         reserved = self._reconcile()
         self._housekeep()
         self._start_ready(reserved)
+        for job in self.on_tick:
+            job()
 
     # Children
 

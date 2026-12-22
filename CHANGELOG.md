@@ -63,6 +63,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - A repository task can declare its own `timeout_seconds` and, with `retry`, that it's safe to run again after a
   failure, in its manifest. Both are optional, so the contract stays version 1. The task's page, `repos --json` and the
   API's `/repos` show them ([Task contract](docs/reference/task-contract.md#timeout-and-retry)).
+- Alerts: a message to Discord or Slack when a run ends for good as failed, abandoned runs included, off by default. The
+  new `alerts` settings turn them on, and a webhook URL may only be in `secrets.json` or an `APP__` variable. The end of a
+  run queues its alert in the new table `run_alerts`, and a worker sends it, with a few retries; one over a day old is
+  dropped. The run's error text is included only with `alerts.error_excerpt`, and `alerts test` sends a test message
+  ([Alerts](docs/operations/alerts.md)).
 - Workflow `windows-tests.yml` runs the tests on Windows for every pull request and push to `main` and `stage`
   ([Development commands](docs/reference/development-commands.md#ci)).
 

@@ -13,7 +13,8 @@ Layers, later wins:
 
 A layer can only change keys that config.json has, so a misspelt key fails instead of being ignored. Committed
 layers may not hold secrets: those come from secrets.json, environment variables, or config.local.json on a dev
-machine. configs/secrets.template.json (committed) lists every secret key with an empty value, to copy from.
+machine, except that a webhook URL may not be in config.local.json either. configs/secrets.template.json (committed)
+lists every secret key with an empty value, to copy from.
 """
 
 import copy
@@ -44,6 +45,7 @@ DEFAULT_ENVIRONMENT = Environment.DEV
 
 # A key whose name contains one of these holds a secret: never in a committed file, masked by describe().
 SECRET_WORDS = ("password", "secret", "token", "api_key", "apikey", "private_key", "webhook_url")
+WEBHOOK_WORD = "webhook_url"  # anyone who has a webhook URL can post with it, so only the secrets file may hold it
 SCOPE_NAME = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 
 type JsonObject = dict[str, Any]
@@ -97,7 +99,9 @@ def load_config(
     env_file = f"config.{env.value}.json"
     apply(read_json(folder / env_file), label(folder, env_file), committed=True)
     if env is Environment.DEV:
-        apply(read_json(folder / LOCAL_FILE), label(folder, LOCAL_FILE), committed=False)
+        local = read_json(folder / LOCAL_FILE)
+        check_no_webhook_urls(local or {}, label(folder, LOCAL_FILE))
+        apply(local, label(folder, LOCAL_FILE), committed=False)
     secrets_path, secrets_source, secrets_required = secrets_location(folder, environ)
     secrets = read_json(secrets_path, required=secrets_required)
     if secrets is not None:
@@ -229,6 +233,13 @@ def check_no_secrets(layer: Mapping[str, Any], source: str) -> None:
                 f"{source}: {dotted!r} holds a secret, and this file is committed. Leave it empty here and put it in "
                 f"{SECRETS_FILE} or set {variable}."
             )
+
+
+def check_no_webhook_urls(layer: Mapping[str, Any], source: str) -> None:
+    for dotted, value in flatten(layer).items():
+        if WEBHOOK_WORD in dotted.lower() and value not in (None, ""):
+            variable = OVERRIDE_PREFIX + dotted.upper().replace(".", "__")
+            raise ConfigError(f"{source}: {dotted!r} may only be set in {SECRETS_FILE} or with {variable}")
 
 
 def secrets_location(folder: Path, environ: Mapping[str, str]) -> tuple[Path, str, bool]:

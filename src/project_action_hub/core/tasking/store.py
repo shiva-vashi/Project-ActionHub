@@ -16,6 +16,7 @@ from typing import Any
 from project_action_hub.core.clock import Clock, to_iso
 from project_action_hub.core.db import CORE_MIGRATIONS, MigrationSource, apply_migrations, connect, transaction
 from project_action_hub.core.exceptions import InvalidRunStateError, RunNotFoundError
+from project_action_hub.core.tasking.alerts import AlertRules
 from project_action_hub.core.tasking.locks import FileLock
 from project_action_hub.core.tasking.models import RunRecord, RunStatus, StepRecord, StepStatus
 
@@ -30,9 +31,10 @@ DISPATCH_ORDER = "priority DESC, created_at, rowid"
 
 
 class RunStore:
-    def __init__(self, path: Path, clock: Clock) -> None:
+    def __init__(self, path: Path, clock: Clock, alerts: AlertRules | None = None) -> None:
         self.path = path
         self.clock = clock
+        self.alerts = alerts or AlertRules()
 
     def initialize(self, migrate_lock: Path, sources: Sequence[MigrationSource] = (CORE_MIGRATIONS,)) -> list[str]:
         """Create or upgrade the schema, under the migration lock."""
@@ -233,16 +235,17 @@ class RunStore:
         worker_id: str | None = None,
     ) -> bool:
         """Record a running run's end. False when it isn't running any more (someone else recorded it), or, given
-        `worker_id`, when another worker claimed it since."""
-        with self._connect() as conn:
-            return bool(
+        `worker_id`, when another worker claimed it since. The same transaction queues the end's alerts."""
+        now = self._now()
+        with self._connect() as conn, transaction(conn, immediate=True):
+            recorded = bool(
                 conn.execute(
                     "UPDATE task_runs SET status = ?, finished_at = ?, exit_code = ?, error_code = ?,"
                     " error_message = ?, result = ? WHERE run_id = ? AND status = 'running'"
                     " AND worker_id IS COALESCE(?, worker_id)",
                     (
                         str(status),
-                        self._now(),
+                        now,
                         exit_code,
                         error_code,
                         error_message,
@@ -252,6 +255,9 @@ class RunStore:
                     ),
                 ).rowcount
             )
+            if recorded:
+                self.alerts.queue(conn, run_id, status, now)
+        return recorded
 
     def requeue(self, run_id: str, *, delay_seconds: float, error_code: str, error_message: str) -> bool:
         """Queue a failed attempt again, not before `delay_seconds` from now. False when it isn't running."""

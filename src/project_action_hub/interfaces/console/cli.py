@@ -1,4 +1,4 @@
-"""The command line: queue, run, watch and cancel tasks, run the worker, show the config, back up the database.
+"""The command line: queue, run and cancel tasks, run the worker, show the config, test alerts, back up the database.
 
 Every command only parses its options and calls tasks.py. Errors the app knows (bad inputs, an unknown run) print one
 line on stderr and exit 1; `run --now` and `run --wait` exit with the run's code (see EXIT_* in core.tasking).
@@ -41,6 +41,8 @@ TAIL_BYTES = 8 * 1024 * 1024  # `output --tail` reads at most this much of the f
 cli = typer.Typer(name=PROG_NAME, no_args_is_help=True, add_completion=False, help=__doc__.split("\n")[0])
 config_cli = typer.Typer(no_args_is_help=True, help="Show the config.")
 db_cli = typer.Typer(no_args_is_help=True, help="Database maintenance.")
+alerts_cli = typer.Typer(no_args_is_help=True, help="Alerts about runs that ended.")
+cli.add_typer(alerts_cli, name="alerts")
 cli.add_typer(config_cli, name="config")
 cli.add_typer(db_cli, name="db")
 
@@ -464,7 +466,7 @@ def run_claimed(run_id: Annotated[str, typer.Argument(help="Run ID")]) -> int:
     return tasks.run_claimed(run_id)
 
 
-# Config and database
+# Config, alerts and database
 
 
 @config_cli.command("show")
@@ -477,6 +479,16 @@ def config_show(
     typer.echo(f"environment: {config.environment}  config: {config.config_dir}")
     for line in config.describe():
         typer.echo(line)
+
+
+@alerts_cli.command("test")
+def alerts_test(ctx: typer.Context) -> int:
+    """Send a test message to every enabled alert service, and say whether each one took it."""
+    opts = _options(ctx)
+    results = tasks.send_test_alerts(tasks.read_config(config_dir=opts.config_dir, environment=opts.environment))
+    for result in results:
+        typer.echo(f"{result.service}: {f'failed: {result.error}' if result.error else 'sent'}")
+    return EXIT_FAILED if any(result.error for result in results) else EXIT_OK
 
 
 @db_cli.command("backup")

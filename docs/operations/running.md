@@ -36,6 +36,7 @@ Control blocks the `.venv\Scripts\project-action-hub.exe` launcher, use `uv run 
 | `output RUN_ID [--stderr] [--tail N]` | what a repository task run's command printed so far: its whole standard output, or with `--stderr` its standard error; `--tail N` prints only the last N lines (from at most the last 8 MiB) |
 | `cancel RUN_ID` | cancel a queued run; ask a running one to stop at its next step |
 | `priority RUN_ID N` | change a queued run's priority |
+| `alerts test` | send a test message to every enabled [alert](alerts.md) service now, and print whether each took it; exits `1` when one failed or none is enabled |
 | `config show [--scope S]` | every setting, its value (secrets masked) and the file or variable that set it |
 | `db backup TARGET` | copy the database (a file, or into an existing folder) while the app runs |
 
@@ -66,6 +67,9 @@ the worker's config folder and environment), within the lock slots. Run as many 
 `metadata_dir`: the slots are shared. Ctrl+C (or SIGTERM) stops starting runs; runs already going keep running and
 record their own result. See [Tasks](tasks.md) for statuses, retries, timeouts and cancelling.
 
+The worker also sends the [alerts](alerts.md) about runs that failed, if you turned them on. Without a worker they wait,
+and are dropped after a day.
+
 To see whether one is running, look at the foot of the web UI's sidebar, run `queue`, or read `workers` in the API's
 `GET /health`. All three count the workers that share the `metadata_dir`; a console `--now` run isn't one.
 
@@ -82,7 +86,8 @@ Exit code `3` means the job didn't run the task itself: the lock slots were busy
 repository was running, or a worker took the run first.
 The run isn't lost, so don't make the scheduler retry on `3`: each retry queues another run. Keep a worker running
 to pick such runs up; without one they stay queued, one more each time the job is busy. The scheduler doesn't see
-how a run left to a worker ends, so check it with `runs` or on the web UI's **Runs** page.
+how a run left to a worker ends, so check it with `runs` or on the web UI's **Runs** page, or turn on
+[alerts](alerts.md).
 
 ## API
 
