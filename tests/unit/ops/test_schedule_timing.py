@@ -192,7 +192,7 @@ def test_describe_and_days_in_week_order() -> None:
 
 
 def test_system_clock_follows_the_systems_clock_changes() -> None:
-    # Arrange: both Windows and POSIX read this TZ, with US rules, without any time zone data
+    # Arrange: POSIX reads the rules in TZ, whatever time zone data is installed; Windows skips them for the US ones
     script = (
         "from datetime import UTC, datetime\n"
         "from project_action_hub.core.clock import SystemClock\n"
@@ -205,7 +205,11 @@ def test_system_clock_follows_the_systems_clock_changes() -> None:
 
     # Act
     done = subprocess.run(  # noqa: S603 - our own script
-        [sys.executable, "-c", script], env={**os.environ, "TZ": "PST8PDT"}, capture_output=True, text=True, check=True
+        [sys.executable, "-c", script],
+        env={**os.environ, "TZ": "PST8PDT,M3.2.0,M11.1.0"},
+        capture_output=True,
+        text=True,
+        check=True,
     )
 
     # Assert
