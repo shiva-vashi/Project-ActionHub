@@ -2,7 +2,10 @@
 command runner."""
 
 import dataclasses
+import itertools
 import json
+import logging
+import sqlite3
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -57,6 +60,31 @@ class Ticks:
 
     def __call__(self) -> float:
         return self.values.pop(0) if len(self.values) > 1 else self.values[0]
+
+
+def flaky(function: Callable[..., Any], fails: Callable[[int], bool], error: Exception) -> Callable[..., Any]:
+    """`function`, except on the calls (counted from 1) for which `fails` is true: those raise `error`."""
+    calls = itertools.count(1)
+
+    def call(*args: Any, **kwargs: Any) -> Any:
+        if fails(next(calls)):
+            raise error
+        return function(*args, **kwargs)
+
+    return call
+
+
+def failing(error: Exception) -> Callable[..., Any]:
+    """A function that always raises `error`."""
+    return flaky(print, lambda _: True, error)
+
+
+def locked() -> sqlite3.OperationalError:
+    return sqlite3.OperationalError("database is locked")
+
+
+def warnings(caplog: pytest.LogCaptureFixture) -> list[str]:
+    return [record.getMessage() for record in caplog.records if record.levelno == logging.WARNING]
 
 
 def event(kind: str, run_id: str, **fields: Any) -> dict[str, Any]:
@@ -458,6 +486,191 @@ def test_run_repo_task_program_that_cant_start_raises_not_found(hub: Harness) ->
 )
 def test_outcome_of_maps_exit_codes(invoke: dict[str, Any], code: int, expected: str) -> None:
     assert outcome_of(invoke, code) == expected
+
+
+# Progress that can't be recorded
+
+
+@pytest.mark.parametrize(
+    ("target", "error"),
+    [
+        pytest.param((RepoRunStore, "apply"), locked(), id="database"),
+        pytest.param((EventReader, "read"), PermissionError("in use"), id="events-file"),
+    ],
+)
+def test_run_repo_task_transient_progress_failure_records_every_event_once_in_order(
+    hub: Harness,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    target: tuple[type, str],
+    error: Exception,
+) -> None:
+    # Arrange: the second and third polls fail
+    ctx = hub.context()
+    run_id = ctx.run.run_id
+    owner, method = target
+    monkeypatch.setattr(owner, method, flaky(getattr(owner, method), lambda call: call in {2, 3}, error))
+
+    def logged() -> list[str]:
+        progress = hub.store.get(run_id)
+        assert progress is not None
+        return [log.message for log in progress.logs]
+
+    def script(command: Command, watch: Watch) -> CommandResult:
+        for number in range(1, 5):
+            write_events(command, event("log", run_id, message=f"event {number}"))
+            assert watch() is None
+            seen.append(len(logged()))
+        write_events(command, event("log", run_id, message="event 5"))
+        return CommandResult(exit_code=0)
+
+    seen: list[int] = []
+
+    # Act
+    result = run_repo_task(ctx, params_of(ctx), hub.tools(script))
+
+    # Assert
+    assert result["outcome"] == "succeeded"
+    assert seen == [1, 1, 1, 4]
+    assert logged() == [f"event {number}" for number in range(1, 6)]
+    assert len([message for message in warnings(caplog) if str(error) in message]) == 1
+
+
+@pytest.mark.parametrize(
+    ("code", "error_code"), [pytest.param(0, None, id="succeeded"), pytest.param(3, "repo_busy", id="busy")]
+)
+def test_run_repo_task_persistent_database_failure_keeps_the_commands_outcome(
+    hub: Harness, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, code: int, error_code: str | None
+) -> None:
+    # Arrange: once the attempt has started, nothing in the progress store works
+    ctx = hub.context()
+    for method in ("apply", "finish", "get"):
+        monkeypatch.setattr(RepoRunStore, method, failing(locked()))
+
+    def script(command: Command, watch: Watch) -> CommandResult:
+        write_events(command, event("log", ctx.run.run_id, message="hi"))
+        assert [watch(), watch(), watch()] == [None, None, None]
+        return CommandResult(exit_code=code)
+
+    # Act
+    result, caught = None, None
+    try:
+        result = run_repo_task(ctx, params_of(ctx), hub.tools(script))
+    except RepoRunError as exc:
+        caught = exc.code
+
+    # Assert
+    assert caught == error_code
+    if error_code is None:
+        assert result is not None
+        assert (result["outcome"], result["done"], result["total"]) == ("succeeded", None, None)
+    messages = warnings(caplog)
+    assert len([message for message in messages if "Couldn't record the run's progress" in message]) == 1
+    assert len([message for message in messages if "1 progress entries were not recorded" in message]) == 1
+
+
+def test_run_repo_task_failing_last_write_keeps_the_original_exception(
+    hub: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Arrange
+    ctx = hub.context()
+    monkeypatch.setattr(RepoRunStore, "apply", failing(locked()))
+
+    def script(command: Command, watch: Watch) -> CommandResult:
+        raise FileNotFoundError("no such program")
+
+    # Act / Assert
+    with pytest.raises(RepoRunError, match="no such program"):
+        run_repo_task(ctx, params_of(ctx), hub.tools(script))
+
+
+def test_run_repo_task_failing_cancel_check_is_repeated_on_the_next_poll(
+    hub: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Arrange: progress can't be stored, and the first cancel check while the command runs fails
+    ctx = hub.context()
+    monkeypatch.setattr(RepoRunStore, "apply", failing(locked()))
+    polls: list[str | None] = []
+
+    def script(command: Command, watch: Watch) -> CommandResult:
+        ctx.store.request_cancel(ctx.run.run_id)
+        check = flaky(ctx.store.is_cancel_requested, lambda call: call == 1, locked())
+        monkeypatch.setattr(ctx.store, "is_cancel_requested", check)
+        polls.extend([watch(), watch()])
+        return CommandResult(exit_code=1, stopped=polls[-1])
+
+    # Act / Assert
+    with pytest.raises(TaskCancelledError, match="its command was stopped"):
+        run_repo_task(ctx, params_of(ctx), hub.tools(script))
+    assert polls == [None, "cancelled"]
+
+
+def test_run_repo_task_timeout_stops_the_command_when_the_database_fails(
+    hub: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Arrange: the deadline is 0 + 5; the first watch is at 10
+    ctx = hub.context("hello", {})
+    for method in ("apply", "finish"):
+        monkeypatch.setattr(RepoRunStore, method, failing(locked()))
+
+    def script(command: Command, watch: Watch) -> CommandResult:
+        monkeypatch.setattr(ctx.store, "is_cancel_requested", failing(locked()))
+        return CommandResult(exit_code=1, stopped=watch())
+
+    # Act / Assert
+    with pytest.raises(TimeoutError, match="Stopped after the 5 s timeout"):
+        run_repo_task(ctx, params_of(ctx), hub.tools(script, timeout=5, monotonic=Ticks(0, 10)))
+
+
+def test_run_repo_task_failing_wait_message_is_retried_while_waiting(
+    hub: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Arrange: another run holds the lock for two polls; the first message about the wait can't be stored
+    ctx = hub.context()
+    held = FileLock(hub.tmp_path / "locks" / "Tool-Repo.lock")
+    assert held.try_acquire()
+    monkeypatch.setattr(RepoRunStore, "log", flaky(RepoRunStore.log, lambda call: call == 1, locked()))
+    sleeps: list[float] = []
+
+    def sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+        if len(sleeps) == 2:
+            held.release()
+
+    monkeypatch.setattr(time, "sleep", sleep)
+
+    # Act
+    try:
+        result = run_repo_task(ctx, params_of(ctx), hub.tools(exits(0)))
+    finally:
+        held.release()
+
+    # Assert
+    assert result["outcome"] == "succeeded"
+    progress = hub.store.get(ctx.run.run_id)
+    assert progress is not None
+    assert [log.message for log in progress.logs] == [
+        "Waiting for Tool-Repo's run lock: another exclusive task is running"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("method", "error"),
+    [
+        pytest.param("start", locked(), id="start-is-strict"),
+        pytest.param("apply", ValueError("a bug"), id="unrelated-exception"),
+    ],
+)
+def test_run_repo_task_other_store_failures_are_raised(
+    hub: Harness, monkeypatch: pytest.MonkeyPatch, method: str, error: Exception
+) -> None:
+    # Arrange
+    ctx = hub.context()
+    monkeypatch.setattr(RepoRunStore, method, failing(error))
+
+    # Act / Assert
+    with pytest.raises(type(error), match=str(error)):
+        run_repo_task(ctx, params_of(ctx), hub.tools(exits(0)))
 
 
 # Reading events

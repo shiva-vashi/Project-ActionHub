@@ -1,6 +1,6 @@
 ---
 title: Task contract
-last_updated: 2026-12-17
+last_updated: 2026-12-21
 ---
 
 # Task contract
@@ -247,7 +247,9 @@ A worker then runs it in its own process:
    `stderr.txt`, and its events to `events.jsonl`, all in the run's output folder (`<output_dir>/<run_id>/`).
 4. While it runs, ActionHub reads each new whole line of the events file and checks it with `event_problems`. A line
    that breaks the contract, or carries another run's ID, is skipped and logged as a warning on the run's page, in
-   its place among the events' own log lines.
+   its place among the events' own log lines. If the database or the events file can't be used for a moment, the
+   command keeps running: ActionHub logs one warning in the run's log and tries again at the next poll, so events
+   are still recorded once and in order.
 5. A cancel, or the run's timeout (`tasks.timeout_seconds`), kills the command and every process it started. While
    the command runs, its process ID is kept in `<metadata_dir>/locks/runs/<run_id>.pids`, so if the worker has to
    kill the run's process after the cancel grace period, it kills the command too
@@ -270,6 +272,10 @@ The run's progress is kept in the database (see [Tasks](../operations/tasks.md#t
 latest `progress`, every item with its status and error, the `run.finished` outcome, and a log line for every event
 message and error. `project-action-hub show RUN_ID` prints it, the web UI's run page shows it live, the API's `GET /runs/{run_id}`
 returns it as `progress`, and `tasks.repo_progress()` returns it to any interface. A new attempt starts its progress afresh.
+
+Recording progress never decides how a run ends. If the database still refuses it when the command ends, the run
+ends by the exit code all the same, but its progress is incomplete (`done` and `total` in the result may be `null`),
+and the run's log says how many entries were not recorded.
 
 ## Versions
 

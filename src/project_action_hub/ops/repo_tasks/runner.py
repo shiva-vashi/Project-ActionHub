@@ -12,10 +12,15 @@ progress events as they arrive, and maps the exit code through the manifest's in
 An exclusive task first takes the repository's run lock, so two exclusive tasks of one repository never run together.
 The run's timeout (tasks.timeout_seconds) and a cancel kill the command and every process it started. The command's
 process ID is kept in the run's pids file while it runs, so the worker can kill it too if it has to kill this process.
+
+Once the attempt has started, recording its progress is best effort: a database or file failure there is logged as a
+warning, and never stops the command or changes how the run ends.
 """
 
+import sqlite3
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -29,11 +34,11 @@ from project_action_hub.core.config.loader import (
     SECRETS_FILE_VARIABLE,
 )
 from project_action_hub.core.exceptions import AppError, TaskCancelledError
-from project_action_hub.core.logging import CLASSIFIER
+from project_action_hub.core.logging import CLASSIFIER, LogContext
 from project_action_hub.core.logging.errors import Classification
 from project_action_hub.core.tasking import InvalidRequestError, TaskContext
 from project_action_hub.core.tasking.locks import FileLock
-from project_action_hub.ops.repo_tasks.events import EventReader
+from project_action_hub.ops.repo_tasks.events import EventEntry, EventReader
 from project_action_hub.ops.repo_tasks.store import RepoRunProgress, RepoRunStore
 from project_action_hub.services.commands import Command, CommandRunner
 from project_action_hub.services.repos import ContractValidator, ManifestSnapshot, safe_file_name
@@ -91,6 +96,26 @@ class RepoRunTools:
     monotonic: Callable[[], float] = time.monotonic
 
 
+class BestEffort:
+    """Lets a run go on when work it doesn't depend on hits a database or file failure. The failure is logged as a
+    warning once, then not again until the same work has succeeded; any other exception passes through."""
+
+    def __init__(self, log: LogContext) -> None:
+        self._log = log
+        self._failing: set[str] = set()
+
+    @contextmanager
+    def __call__(self, what: str) -> Iterator[None]:
+        try:
+            yield
+        except (sqlite3.Error, OSError) as exc:
+            if what not in self._failing:
+                self._failing.add(what)
+                self._log.warning(f"Couldn't {what}: {type(exc).__name__}: {exc}", "repo_run.progress")
+        else:
+            self._failing.discard(what)
+
+
 def run_repo_task(ctx: TaskContext, params: RepoTaskParams, tools: RepoRunTools) -> dict[str, Any]:
     """Run the repository task. Returns the run's result; raises RepoRunError, TimeoutError or TaskCancelledError."""
     manifest = tools.snapshot.manifest
@@ -126,8 +151,16 @@ def run_repo_task(ctx: TaskContext, params: RepoTaskParams, tools: RepoRunTools)
         finally:
             lock.release()
     outcome = outcome_of(invoke, exit_code)
-    tools.store.finish(run_id, exit_code=exit_code, outcome=outcome)
-    return _ended(params, task, command, exit_code, outcome, tools.store.get(run_id, log_limit=0))
+    _finish(ctx, tools, exit_code, outcome)
+    progress: RepoRunProgress | None = None
+    with BestEffort(ctx.log)("read the run's progress"):
+        progress = tools.store.get(run_id, log_limit=0)
+    return _ended(params, task, command, exit_code, outcome, progress)
+
+
+def _finish(ctx: TaskContext, tools: RepoRunTools, exit_code: int, outcome: str) -> None:
+    with BestEffort(ctx.log)("record how the command ended"):
+        tools.store.finish(ctx.run.run_id, exit_code=exit_code, outcome=outcome)
 
 
 def _task(manifest: Mapping[str, Any], params: RepoTaskParams) -> Mapping[str, Any]:
@@ -162,10 +195,13 @@ def repo_environment(environ: Mapping[str, str], *, run_id: str, events_file: Pa
 def _take_run_lock(ctx: TaskContext, tools: RepoRunTools, lock: FileLock, deadline: float | None, repo: str) -> None:
     """Wait for the repository's run lock, checking for a cancel and the timeout meanwhile."""
     waiting = False
+    best_effort = BestEffort(ctx.log)
     while not lock.try_acquire():
         if not waiting:
-            tools.store.log(ctx.run.run_id, "info", f"Waiting for {repo}'s run lock: another exclusive task is running")
-            waiting = True
+            message = f"Waiting for {repo}'s run lock: another exclusive task is running"
+            with best_effort("record the wait for the run lock"):
+                tools.store.log(ctx.run.run_id, "info", message)
+                waiting = True
         ctx.check_cancelled()
         if deadline is not None and tools.monotonic() >= deadline:
             raise TimeoutError(f"Still waiting for {repo}'s run lock after the {tools.timeout_seconds:g} s timeout")
@@ -178,12 +214,24 @@ def _run(ctx: TaskContext, tools: RepoRunTools, command: Command, events: Path, 
     run_id = ctx.run.run_id
     reader = EventReader(events, run_id, tools.contract.event_problems)
 
+    best_effort = BestEffort(ctx.log)
+    pending: list[EventEntry] = []  # read but not stored yet: the reader never returns an entry twice
+
     def record(*, final: bool = False) -> None:
-        tools.store.apply(run_id, reader.read(final=final).entries)
+        with best_effort("read the events file"):
+            pending.extend(reader.read(final=final).entries)
+        with best_effort("record the run's progress"):
+            tools.store.apply(run_id, pending)
+            pending.clear()
+        if final and pending:
+            ctx.log.warning(f"{len(pending)} progress entries were not recorded", "repo_run.progress")
 
     def watch() -> str | None:
         record()
-        if ctx.store.is_cancel_requested(run_id):
+        cancelled = False
+        with best_effort("check for a cancel request"):
+            cancelled = ctx.store.is_cancel_requested(run_id)
+        if cancelled:
             return CANCELLED
         if deadline is not None and tools.monotonic() >= deadline:
             return TIMEOUT
@@ -196,10 +244,10 @@ def _run(ctx: TaskContext, tools: RepoRunTools, command: Command, events: Path, 
     finally:
         record(final=True)
     if result.stopped == CANCELLED:
-        tools.store.finish(run_id, exit_code=result.exit_code, outcome=CANCELLED)
+        _finish(ctx, tools, result.exit_code, CANCELLED)
         raise TaskCancelledError(f"Run {run_id} was cancelled; its command was stopped")
     if result.stopped == TIMEOUT:
-        tools.store.finish(run_id, exit_code=result.exit_code, outcome=FAILED)
+        _finish(ctx, tools, result.exit_code, FAILED)
         raise TimeoutError(f"Stopped after the {tools.timeout_seconds:g} s timeout")
     return result.exit_code
 

@@ -93,3 +93,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - A repository task run's progress log keeps the events file's order: a warning about a skipped events line now sits
   where that line was, not after the rest of its batch
   ([Task contract](docs/reference/task-contract.md#running-a-repository-task)).
+- A database or file failure while recording a repository task's progress, such as `database is locked`, no longer
+  kills the task's command or fails a run whose command succeeded: it's logged as a warning, and the events are kept
+  and recorded at the next poll ([Task contract](docs/reference/task-contract.md#running-a-repository-task)).
