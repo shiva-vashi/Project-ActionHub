@@ -61,7 +61,8 @@ Every command, the API and the scheduling scripts are in [Running the app](docs/
    regenerate and test it.
 3. Check it with `uv run python -m project_action_hub repos`.
 
-Currently onboarded: Project-Rudra, Pdf Extractor, Phonetic-Validator.
+[`contract/repos.json`](contract/repos.json) lists the repositories onboarded now; the `repos` command also shows their
+tasks and any problem with their manifests.
 
 ## Documentation
 

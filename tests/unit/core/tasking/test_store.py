@@ -64,8 +64,9 @@ def test_list_runs_filters_by_status_and_task_newest_first(tmp_path: Path) -> No
 
     # Act / Assert
     assert [r.run_id for r in engine.store.list_runs()] == [second.run_id, first.run_id]
-    assert [r.run_id for r in engine.store.list_runs(status=RunStatus.CANCELLED)] == [second.run_id]
+    assert [r.run_id for r in engine.store.list_runs(statuses=[RunStatus.CANCELLED])] == [second.run_id]
     assert [r.run_id for r in engine.store.list_runs(task="echo", limit=1)] == [first.run_id]
+    assert engine.store.stored([first.run_id, "run-gone"]) == {first.run_id}
 
 
 def test_claim_marks_running_once_and_counts_the_attempt(tmp_path: Path) -> None:

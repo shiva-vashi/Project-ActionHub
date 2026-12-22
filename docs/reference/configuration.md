@@ -83,7 +83,7 @@ At startup every folder is created when missing and checked for writing; a failu
 | `root` | `.` | the base for the folders below |
 | `metadata_dir` | `var/metadata` | the SQLite database, lock files (`locks/`, with each repository's run lock in `locks/repos/`) and the manifest copies (`manifests/`) |
 | `input_dir` | `var/input` | files the app reads |
-| `output_dir` | `var/output` | files the app produces; a repository task run's `events.jsonl`, `stdout.txt` and `stderr.txt` go in `<run_id>/` |
+| `output_dir` | `var/output` | files the app produces; a repository task run's `events.jsonl`, `stdout.txt` and `stderr.txt` go in `<run_id>/`, which the worker [deletes](../operations/tasks.md#housekeeping) once the run is gone. Don't share it between two `metadata_dir`s |
 | `logs_dir` | `var/logs` | log files: see [Logging](../operations/logging.md) |
 
 ### `logging`
@@ -110,7 +110,7 @@ How the worker runs queued tasks: see [Tasks](../operations/tasks.md).
 | `timeout_seconds` | `0` | a run longer than this is terminated (a task can override it); `0` = none. A repository task run enforces it itself and kills its command's process tree |
 | `poll_seconds` | `2` | how often the worker checks the queue and its runs |
 | `cancel_grace_seconds` | `30` | how long a cancelled running run has to stop before it is terminated. A repository task run stops its command within a second of the cancel |
-| `history_keep_days` | `30` | finished runs kept in the database |
+| `history_keep_days` | `30` | days a finished run is kept in the database, and then its [output folder](../operations/tasks.md#housekeeping) in `output_dir` |
 
 ### `server`
 

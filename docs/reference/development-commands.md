@@ -1,6 +1,6 @@
 ---
 title: Development commands
-last_updated: 2026-12-13
+last_updated: 2026-12-21
 ---
 
 # Development commands
@@ -41,6 +41,7 @@ named `<caller job> / <job>`.
 | Workflow | Check name | Runs on | Does |
 |---|---|---|---|
 | `build-and-test.yml` *(shared)* | `ci / Lint, types and tests`, `ci / Publish test report` | every pull request, pushes to `main` and `stage` | the lint, format, type and test commands above, on Python 3.14; writes a coverage table to the run summary, and on pushes and pull requests publishes the `Unit test results` check and one coverage comment on the pull request that it keeps up to date |
+| `windows-tests.yml` | `Tests on Windows` | every pull request, pushes to `main` and `stage` | the tests on `windows-latest`, on Python 3.14 from `uv.lock`: ActionHub is used on Windows, where file locks and killing processes have code of their own |
 | `audit.yml` *(shared)* | `audit / pip-audit (report only)` | pull requests that change `pyproject.toml` or `uv.lock`, Mondays | reports known advisories in the runtime packages; never blocks |
 | `codeql.yml` *(shared)* | `codeql / Analyze (python)`, `codeql / Analyze (actions)` | pull requests and pushes to `main` and `stage`, Mondays | CodeQL security scan of the code and the workflow files; results under **Security › Code scanning** |
 | `dependency-review.yml` *(shared)* | `review / Dependency Review` | pull requests to `main` and `stage` | fails when a pull request adds a dependency with a known high or critical vulnerability |

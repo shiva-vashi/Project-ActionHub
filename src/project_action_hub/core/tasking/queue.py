@@ -5,7 +5,7 @@ console, the API and the web UI refuse the same mistakes with the same messages.
 through its own call in tasks.py (allow_internal=True), which checks what the declaration can't.
 """
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from typing import Any
 
 from pydantic import ValidationError
@@ -124,8 +124,10 @@ class TaskQueue:
     def running(self) -> list[RunRecord]:
         return self.engine.store.running()
 
-    def history(self, *, status: RunStatus | None = None, task: str | None = None, limit: int = 50) -> list[RunRecord]:
-        return self.engine.store.list_runs(status=status, task=task, limit=limit)
+    def history(
+        self, *, statuses: Collection[RunStatus] = (), task: str | None = None, limit: int = 50
+    ) -> list[RunRecord]:
+        return self.engine.store.list_runs(statuses=statuses, task=task, limit=limit)
 
     def cancel(self, run_id: str, *, ctx: LogContext) -> RunRecord:
         record = self.engine.store.request_cancel(run_id)

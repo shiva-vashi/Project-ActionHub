@@ -57,6 +57,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - The **Runs** page filters by repository and status (`/runs?repo=&status=`) and keeps the filter when it refreshes
   ([Running the app](docs/operations/running.md#finding-runs)).
 - A repository task's form takes an optional priority ([Running the app](docs/operations/running.md#web-ui)).
+- The worker's housekeeping deletes a run's output folder, `<output_dir>/<run_id>/`, once the run is gone from the
+  database and nothing in the folder changed for `tasks.history_keep_days`. Before, these folders were kept forever.
+  Nothing else in `output_dir` is touched ([Tasks](docs/operations/tasks.md#housekeeping)).
+- Workflow `windows-tests.yml` runs the tests on Windows for every pull request and push to `main` and `stage`
+  ([Development commands](docs/reference/development-commands.md#ci)).
 
 ### Changed
 
@@ -72,6 +77,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   stops both, and `-NoWorker` starts the web UI alone ([Running the app](docs/operations/running.md#scripts)).
 - VS Code: the **Web + Worker** launch configuration and the **Start web + worker** task start the web UI and a worker
   together ([Running the app](docs/operations/running.md#scripts)).
+- The **Runs** page shows its form for queueing a task only when there are tasks to queue by name, which ActionHub itself
+  has none of, and stops refreshing while that form is being filled in
+  ([Running the app](docs/operations/running.md#web-ui)).
+- The README points to `contract/repos.json` and the `repos` command instead of listing the onboarded repositories.
 - README rewritten: what ActionHub does, a flow diagram, quick start, onboarding steps, a docs table and badges; the
   package description in `pyproject.toml` now describes ActionHub instead of the template.
 - The web UI's runs page moved from `/` to `/runs`; `/` now lists the onboarded repositories
@@ -142,5 +151,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   console record it as failed, error code `abandoned`, when they read runs. The run's page reaches that state by itself,
   `--wait` ends, and the step and items it was in show as *not finished*
   ([Tasks](docs/operations/tasks.md#abandoned-runs-and-orphans)).
+- A repository's command no longer keeps running after its worker and its run's process both died: it's killed before the
+  run is recorded as abandoned, so the repository's next `exclusive` task doesn't start beside it. The same goes when
+  only the run's process died. The pids file now also holds each program's creation time, so a process that got a
+  reused process ID is never killed. Restart running workers and the web UI after the upgrade
+  ([Tasks](docs/operations/tasks.md#abandoned-runs-and-orphans)).
+- `Recent` on the **Runs** page lists the latest 25 finished runs, also when more runs than that are queued
+  ([Running the app](docs/operations/running.md#finding-runs)).
 - The worker's housekeeping also removes the lock files of workers that are gone, once they are a day old
   ([Tasks](docs/operations/tasks.md#housekeeping)).

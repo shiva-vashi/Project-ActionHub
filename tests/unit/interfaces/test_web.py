@@ -23,9 +23,9 @@ from helpers.repos import (
 from project_action_hub import tasks
 from project_action_hub.core.exceptions import ConfigError
 from project_action_hub.core.logging import LogContext
-from project_action_hub.core.tasking import RunRecord, RunStatus
+from project_action_hub.core.tasking import RunRecord, RunStatus, TaskRegistry
 from project_action_hub.interfaces import web
-from project_action_hub.interfaces.web.app import OTHER, by_category, run_title
+from project_action_hub.interfaces.web.app import OTHER, RECENT, by_category, run_title
 
 SAME_SITE = {"Origin": "http://testserver"}
 
@@ -1048,7 +1048,8 @@ def test_runs_page_filter_stays_chosen_and_survives_the_refresh(tmp_path: Path) 
     text = repo_client(tmp_path)[0].get("/runs", params={"repo": "<Gone>", "status": "failed"}).text
 
     # Assert: a refresh without an address of its own loads this one again, query included
-    assert '<meta http-equiv="refresh" content="10">' in text
+    assert '<noscript><meta http-equiv="refresh" content="10"></noscript>' in text
+    assert 'data-reload-ms="10000"' in text
     assert '<option value="failed" selected>' in text
     assert '<option value="&lt;Gone&gt;" selected>&lt;Gone&gt; (not onboarded)</option>' in text
     assert '<a href="/runs">Show all</a>' in text
@@ -1061,3 +1062,33 @@ def test_runs_page_unknown_status_is_refused(tmp_path: Path) -> None:
     # Assert
     assert response.status_code == 422
     assert "No run status &#39;lost&#39;" in response.text
+
+
+def test_runs_page_without_a_task_to_queue_has_no_form(tmp_path: Path) -> None:
+    # Arrange: as the app itself is, with only the internal repo-task
+    registry = TaskRegistry()
+    registry.add(tasks.REGISTRY.get(tasks.REPO_TASK))
+    app = make_app(tmp_path, registry=registry)
+
+    # Act
+    text = TestClient(web.create_app(app)).get("/runs").text
+
+    # Assert
+    assert "Queue a run" not in text
+    assert 'method="post"' not in text
+
+
+def test_runs_page_lists_the_latest_finished_runs_behind_a_long_queue(tmp_path: Path) -> None:
+    # Arrange: 26 finished runs, then more queued ones than the table holds
+    http, app = client(tmp_path)
+    finished = [app.queue.submit("greet", ctx=LogContext.start()).run_id for _ in range(RECENT + 1)]
+    for run_id in finished:
+        app.queue.cancel(run_id, ctx=LogContext.start())
+    for _ in range(RECENT + 1):
+        app.queue.submit("greet", ctx=LogContext.start())
+
+    # Act
+    recent = http.get("/runs").text.partition("<h2>Recent</h2>")[2]
+
+    # Assert
+    assert re.findall(r'<td><a href="/runs/([^"]+)">', recent) == finished[:0:-1]

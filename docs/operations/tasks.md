@@ -41,7 +41,7 @@ kept in SQLite (`<metadata_dir>/app.db`), so the queue and the history survive r
 ## Locks
 
 OS file locks under `<metadata_dir>/locks/`. The operating system releases a lock when the process holding it ends,
-however it ends, so a crash or a kill never leaves a stale lock and nothing checks process IDs. On Windows the release
+however it ends, so a crash or a kill never leaves a stale lock and no lock depends on a process ID. On Windows the release
 happens asynchronously, within milliseconds of the process ending.
 
 | File | Held by | Tells |
@@ -55,9 +55,13 @@ happens asynchronously, within milliseconds of the process ending.
 Looking at a lock takes it for a moment, shared, so any number of processes can look at once. A process taking a worker
 or run lock at that moment is refused, so it tries again for up to 5 seconds.
 
-Next to its run lock, a run's process keeps `runs/<run_id>.pids`: the process ID of each program it's running, such
-as a repository's command, while that program runs. It isn't a lock. The worker reads it when it stops the run by
-force (see [Stopping a run by force](#stopping-a-run-by-force)).
+Next to its run lock, a run's process keeps `runs/<run_id>.pids`: one line per program it's running, such as a
+repository's command, while that program runs. It isn't a lock. Whoever ends the run in place of its process reads it,
+to kill those programs: see [Stopping a run by force](#stopping-a-run-by-force) and
+[Abandoned runs and orphans](#abandoned-runs-and-orphans).
+
+The system reuses process IDs, so a line holds the program's process ID and what tells that process apart from any
+other: the time it was created on Windows, the boot and the time it started on Linux.
 
 ## One process per run
 
@@ -94,8 +98,9 @@ and executes the task. Its exit code:
 When a run passes its timeout, or is still running after the cancel grace period, the worker:
 
 1. Kills the run's process, so it can't record an end of its own.
-2. Kills every program listed in its `runs/<run_id>.pids`, with every process each one started (`taskkill /T /F` on
-   Windows; on Linux and macOS, the program's own process group), then deletes the file.
+2. Kills every program listed in its `runs/<run_id>.pids` that still runs, with every process each one started
+   (`taskkill /T /F` on Windows; on Linux and macOS, the program's own process group), waits up to 5 seconds for it to
+   end, then deletes the file. A process that only got the program's ID is left alone.
 
 The run's process can't stop those programs itself once it is killed, so without step 2 a repository's command would
 keep running.
@@ -110,16 +115,44 @@ keep running.
   the API and the console check whenever they read runs. Any number of them may check at once: only one records the
   run's end.
 - A read gives a run 30 seconds from being claimed for its process to start before it takes the process for gone.
-- Recording a run abandoned doesn't stop a repository's command that outlived the run's process.
+- Before a run is recorded `abandoned`, the programs its process left running, such as a repository's command, are
+  killed, with every process they started. Its lock key is freed only then, so the repository's next `exclusive` task
+  doesn't start beside the old one.
+- Only a process that is certainly the recorded program is killed: its ID and its creation time must both match. When
+  the creation time can't be compared, the process is left running and a warning (`task.kill_programs`) names its ID, so
+  check it yourself. That happens for a run started by an older version, on macOS, and when the process can't be opened,
+  for example because it runs as another user. A program that doesn't end within 5 seconds gets a warning too. The run
+  is recorded either way.
+- While one process kills a run's programs, the others still show the run as `running`.
 
 ## Housekeeping
 
 Every hour the worker removes:
 
 - finished runs (and their steps) older than `tasks.history_keep_days`;
+- the output folders of runs that are gone (see below);
 - run log files older than `logging.retention_days`;
 - run and worker lock files untouched for a day and not held: a starting worker's file is new, so it's never removed;
-- pids files whose run lock isn't held: their run's process is gone.
+- pids files of ended runs, after killing any program in them that still runs, by the same rules as for an
+  [abandoned run](#abandoned-runs-and-orphans).
+
+A run's output folder is `<output_dir>/<run_id>/`. Other things in `output_dir` are left alone: a folder is deleted only
+when all of this holds:
+
+- it's directly in `output_dir`, and is a real folder, not a symlink or a junction;
+- its name is exactly a run ID as ActionHub makes them, such as `run-20260101-101500-0a1b2c3d`;
+- the database has no run with that ID;
+- nothing in it changed in the last `tasks.history_keep_days` days.
+
+A link inside such a folder is removed without touching what it points to. When Windows refuses to delete a file because
+it's in use, the folder is tried again an hour later. To keep a run's output, copy it elsewhere or rename its folder.
+
+Two cases to know about:
+
+- **Scopes:** only the worker's own `output_dir` is cleaned. When a scope's config sets another one, delete the old
+  folders there yourself. The repository tasks don't use scopes.
+- **A shared `output_dir`:** give each `metadata_dir` its own `output_dir`. A worker doesn't know the runs of another
+  database, so it would delete their folders after its own `history_keep_days`.
 
 ## Tables
 

@@ -28,6 +28,7 @@ from project_action_hub.core.logging.events import Category, ErrorInfo, LogEvent
 LOGGER_NAME = "project_action_hub"
 MAX_TRACKING_ID = 128
 TRACKING_ID = re.compile(r"^[A-Za-z0-9._:-]+$")
+RUN_ID = re.compile(r"run-[0-9]{8}-[0-9]{6}-[0-9a-f]{8}")
 
 _active: ContextVar[LogContext | None] = ContextVar("app_log_context", default=None)
 
@@ -174,6 +175,11 @@ def new_tracking_id() -> str:
 
 def new_run_id() -> str:
     return f"run-{datetime.now(UTC):%Y%m%d-%H%M%S}-{uuid.uuid4().hex[:8]}"
+
+
+def is_run_id(text: str) -> bool:
+    """Whether `text` is exactly in the form new_run_id() makes."""
+    return RUN_ID.fullmatch(text) is not None
 
 
 def accept_tracking_id(value: str | None) -> str | None:

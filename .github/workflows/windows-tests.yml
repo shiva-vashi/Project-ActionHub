@@ -1,0 +1,35 @@
+name: Windows Tests
+
+# Build and Test runs on Ubuntu. ActionHub is used on Windows, where file locks and killing processes have code of
+# their own, so the tests run there too.
+
+on:
+  push:
+    branches: [main, stage]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: Tests on Windows
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v7
+
+      - name: Set up uv and Python
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: "3.14"
+          enable-cache: true
+
+      # --locked fails the job when uv.lock is out of date with pyproject.toml.
+      - name: Install
+        run: uv sync --locked
+
+      - name: Tests
+        run: uv run --no-sync python -m pytest

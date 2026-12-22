@@ -40,7 +40,8 @@ Control blocks the `.venv\Scripts\project-action-hub.exe` launcher, use `uv run 
 | `db backup TARGET` | copy the database (a file, or into an existing folder) while the app runs |
 
 `runs`, `queue`, `show` and `--wait` first record a run whose worker and process are both gone as
-[abandoned](tasks.md#abandoned-runs-and-orphans), so none shows as running, and `--wait` ends instead of waiting for it.
+[abandoned](tasks.md#abandoned-runs-and-orphans), and kill the command they left running, so none shows as running, and
+`--wait` ends instead of waiting for it.
 
 `--tracking-id ID` logs the command under your own tracking ID, to follow one request across systems.
 
@@ -108,7 +109,7 @@ JSON over HTTP; FastAPI's docs are at `/docs`.
 - **Errors:** `{"error", "detail", "tracking_id"}` with `404` unknown task, run or repository, or no such output, `409` the
   run's state forbids it, `422` bad input, `503` the repositories can't be read.
 - **Dead runs:** `GET /runs`, `/runs/queue` and `/runs/{run_id}` first record a run whose worker and process are both
-  gone as [abandoned](tasks.md#abandoned-runs-and-orphans).
+  gone as [abandoned](tasks.md#abandoned-runs-and-orphans), and kill the command they left running.
 - **Access:** only `Host` headers in `server.allowed_hosts` are served. With `APP__SERVER__API_TOKEN` set, every call
   but `/health` needs `Authorization: Bearer <token>`. The API refuses to listen beyond this machine without a token.
 
@@ -124,7 +125,7 @@ anywhere on a repository's or a task's card opens it, except on its last run, wh
 | `/` | a card per onboarded repository: whether its manifest is usable, its task count, its problems and its last run. **Reload** reads `repos.json` and the manifests again |
 | `/repos/<repo>` | the repository's tasks, grouped by category (tasks without one under *Other*), with badges for exclusive, dry-run and prints-only tasks, and each task's last run |
 | `/repos/<repo>/tasks/<task>` | the task's form, made from its inputs schema (below); **Queue run** queues it and opens its run. Below it, the task's last 5 runs |
-| `/runs` | running, queued and recent runs (it refreshes every 10 s), which you can [filter](#finding-runs), and a form to queue any registered task with JSON inputs |
+| `/runs` | running, queued and recent runs (it refreshes every 10 s), which you can [filter](#finding-runs). When the app has tasks of its own, also a form to queue one with JSON inputs; the page stops refreshing while you fill it in |
 | `/runs/<run_id>` | one run with its steps, a cancel button and a priority form; for a repository task, its live progress and output, and [**Run again**](#running-a-task-again) |
 | `/runs/<run_id>/output/<stdout or stderr>` | everything a repository task's command printed to that stream, as plain text |
 
@@ -160,8 +161,8 @@ A repository task's run page shows its progress: a done/total bar, its items wit
 latest 200 log lines and, once the command has ended, its outcome and exit code. While the run is queued or running
 the page fetches the progress and the output every 2 s (`/runs/<run_id>/progress`), and reloads itself when the run
 starts or ends; without JavaScript it refreshes every 5 s. The sidebar's worker count updates with it. If the run's
-worker and process both die, the page shows it as failed, error code `abandoned`, at the next fetch; the step and items
-it was in show as *not finished*.
+worker and process both die, the command they left running is killed and the page shows the run as failed, error code
+`abandoned`, at one of the next fetches; the step and items it was in show as *not finished*.
 
 Under the progress, **Output** shows the end of the command's standard output and standard error: the last 200 lines of
 each, from at most the file's last 64 KiB, with the file's size and a link to all of it as plain text. A stream with
@@ -203,8 +204,8 @@ runs* can also mean that they were deleted after `tasks.history_keep_days`.
 
 The **Runs** page can show one repository's runs, one status, or both: `/runs?repo=<repo>&status=<status>`. The page
 keeps the filter when it refreshes, and you can bookmark it. With a status chosen, only the table it belongs to shows. A
-repository that is no longer onboarded still works in the address, and `Recent` lists the latest 25 finished runs
-that match.
+repository that is no longer onboarded still works in the address. `Recent` lists the latest 25 finished runs, or the
+latest 25 that match the filter, however many are queued.
 
 ## Scripts
 

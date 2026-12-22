@@ -148,7 +148,8 @@ def create_app(app: tasks.App) -> FastAPI:
         limit: Annotated[int, Query(ge=1, le=500)] = 50,
     ) -> list[dict[str, Any]]:
         tasks.record_dead_runs(app, request_log(request))
-        return [run_json(record) for record in app.queue.history(status=run_status, task=task, limit=limit)]
+        statuses = [run_status] if run_status else []
+        return [run_json(record) for record in app.queue.history(statuses=statuses, task=task, limit=limit)]
 
     @router.get("/runs/queue")
     def queue(request: Request) -> list[dict[str, Any]]:

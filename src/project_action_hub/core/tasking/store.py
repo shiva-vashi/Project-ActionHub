@@ -7,7 +7,7 @@ and this keeps the store safe to share between threads.
 
 import json
 import sqlite3
-from collections.abc import Iterator, Sequence
+from collections.abc import Collection, Iterator, Sequence
 from contextlib import closing, contextmanager
 from datetime import timedelta
 from pathlib import Path
@@ -94,13 +94,14 @@ class RunStore:
         return RunRecord.from_row(row)
 
     def list_runs(
-        self, *, status: RunStatus | None = None, task: str | None = None, limit: int = 50
+        self, *, statuses: Collection[RunStatus] = (), task: str | None = None, limit: int = 50
     ) -> list[RunRecord]:
-        """Runs, newest first, optionally of one status or task."""
-        clauses, args = [], []
-        if status is not None:
-            clauses.append("status = ?")
-            args.append(str(status))
+        """Runs, newest first, optionally only with one of `statuses`, or of one task."""
+        clauses: list[str] = []
+        args: list[str] = []
+        if statuses:
+            clauses.append(f"status IN ({', '.join('?' * len(statuses))})")
+            args.extend(str(status) for status in statuses)
         if task is not None:
             clauses.append("task = ?")
             args.append(task)
@@ -111,6 +112,15 @@ class RunStore:
                 (*args, limit),
             ).fetchall()
         return [RunRecord.from_row(row) for row in rows]
+
+    def stored(self, run_ids: Collection[str]) -> set[str]:
+        """Which of the run IDs have a record."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT run_id FROM task_runs WHERE run_id IN (SELECT value FROM json_each(?))",
+                (json.dumps(list(run_ids)),),
+            ).fetchall()
+        return {row["run_id"] for row in rows}
 
     def queue(self) -> list[RunRecord]:
         """Queued runs by priority, then age: the order they start in, except those waiting for a retry time or their

@@ -167,4 +167,4 @@ def test_cancel_and_set_priority_go_through_the_store(tmp_path: Path) -> None:
     assert (asked.status, asked.cancel_requested) == (RunStatus.RUNNING, True)
     assert [run.run_id for run in tasks.running()] == [running.run_id]
     assert tasks.steps(first.run_id) == []
-    assert len(tasks.history(status=RunStatus.QUEUED)) == 1
+    assert len(tasks.history(statuses=[RunStatus.QUEUED])) == 1

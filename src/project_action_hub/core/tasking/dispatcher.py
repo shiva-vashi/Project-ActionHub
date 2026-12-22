@@ -2,7 +2,8 @@
 the rate limit, and looks after the processes it started: timeouts, cancellations, and processes that died.
 
 When it stops a run by force (its timeout, or a cancel past cancel_grace_seconds), it kills the run's process, then
-every program that process recorded in the run's pids file, with everything those programs started.
+every program that process recorded in the run's pids file, with everything those programs started. A run whose process
+ended on its own without a result gets the same: its programs are killed before it's recorded as abandoned.
 
 Several workers may share one metadata_dir: the slot locks are shared, a run is claimed by exactly one of them, and
 each holds a worker lock while it lives. If a worker dies, its runs are orphans: while their process lives (its run
@@ -14,6 +15,7 @@ isn't starved by a stream of smaller ones. A run whose lock key a running run ho
 slot, and the runs behind it pass it until the key is free.
 """
 
+import contextlib
 import os
 import socket
 import subprocess
@@ -27,14 +29,19 @@ from pathlib import Path
 from typing import Protocol
 
 from project_action_hub.core.clock import to_iso
+from project_action_hub.core.exceptions import RunNotFoundError
 from project_action_hub.core.logging import RUN_LOG_PATTERNS, ErrorCode, LogContext
-from project_action_hub.core.processes import kill_recorded
+from project_action_hub.core.processes import KillReport, kill_recorded
 from project_action_hub.core.tasking.engine import Engine
 from project_action_hub.core.tasking.locks import WORKER_LOCK_WAIT_SECONDS, FileLock, is_locked, release_all
 from project_action_hub.core.tasking.models import RunRecord, RunStatus
+from project_action_hub.core.tasking.outputs import remove_old_outputs
 
 HOUSEKEEPING_SECONDS = 3600.0
 STALE_LOCK_SECONDS = 86400.0
+RUN_LOCK_WAIT_SECONDS = 1.0  # for the lock of a run whose process is gone: others only look at it, for a moment
+
+type KillRecorded = Callable[..., KillReport]  # processes.kill_recorded, or a test's stand-in
 
 
 class RunProcess(Protocol):
@@ -84,7 +91,7 @@ class Dispatcher:
     worker_id: str = field(default_factory=lambda: f"{socket.gethostname()}-{os.getpid()}-{uuid.uuid4().hex[:6]}")
     host: str = field(default_factory=socket.gethostname)
     monotonic: Callable[[], float] = time.monotonic
-    kill_recorded: Callable[[Path], int] = kill_recorded  # kills the programs in a run's pids file
+    kill_recorded: KillRecorded = kill_recorded  # kills the programs in a run's pids file
     children: dict[str, _Child] = field(default_factory=dict)
     _worker_lock: FileLock | None = None
     _last_housekeeping: float | None = None
@@ -135,11 +142,15 @@ class Dispatcher:
             code = child.process.poll()
             if code is None:
                 continue
+            try:
+                self._after_exit(child, code)
+            except TimeoutError:
+                continue  # its run lock is still held; try again at the next pass
             release_all(child.slots)
             del self.children[run_id]
-            self._after_exit(child, code)
 
     def _after_exit(self, child: _Child, code: int) -> None:
+        """Record how the run ended, if its process didn't."""
         store, run = self.engine.store, child.run
         log = self.log.child(run_id=run.run_id, task=run.task, tracking_id=run.tracking_id)
         if child.stop_reason == "cancelled":
@@ -160,12 +171,13 @@ class Dispatcher:
                     run.run_id, RunStatus.FAILED, exit_code=code, error_code=ErrorCode.TIMEOUT, error_message=message
                 )
             log.warning(message, "task.timeout")
-        elif store.finish(
-            run.run_id,
-            RunStatus.FAILED,
+        elif abandon(
+            self.engine,
+            run,
+            log,
+            f"The run's process exited with code {code} without recording a result",
             exit_code=code,
-            error_code=ErrorCode.ABANDONED,
-            error_message=f"The run's process exited with code {code} without recording a result",
+            kill=self.kill_recorded,
         ):
             log.error(
                 f"{run.task}: process exited with code {code} without a result",
@@ -190,12 +202,16 @@ class Dispatcher:
         """Kill the run's process, then the programs it recorded: first, so it can't record their end as its own."""
         child.stop_reason = reason
         child.process.terminate()
-        self.kill_recorded(self.engine.locks.run_pids_path(child.run.run_id))
+        run = child.run
+        log = self.log.child(run_id=run.run_id, task=run.task, tracking_id=run.tracking_id)
+        kill_programs(self.engine, run.run_id, log, self.kill_recorded, just_stopped=True)
 
     def _reconcile(self) -> int:
         """Record orphans whose process is gone as abandoned; return the slots live orphans still need."""
         slots = self.engine.locks.slot_count
-        orphans = reconcile_orphans(self.engine, self.log, worker_id=self.worker_id, ignore=self.children)
+        orphans = reconcile_orphans(
+            self.engine, self.log, worker_id=self.worker_id, ignore=self.children, kill=self.kill_recorded
+        )
         return sum(slots if run.exclusive else 1 for run in orphans)
 
     def _start_ready(self, reserved: int) -> None:
@@ -253,6 +269,8 @@ class Dispatcher:
         self._last_housekeeping = now
         config = self.engine.config
         removed = self.engine.store.prune(older_than_days=config.settings.tasks.history_keep_days)
+        kept_since = self.engine.clock.now() - timedelta(days=config.settings.tasks.history_keep_days)
+        outputs = remove_old_outputs(config.paths.output_dir, kept_since.timestamp(), self.engine.store.stored)
         cutoff = self.engine.clock.now() - timedelta(days=config.settings.logging.retention_days)
         logs = remove_older(config.paths.logs_dir, cutoff.timestamp(), RUN_LOG_PATTERNS)
         # A worker's lock file is new when it starts, so a day-old one nobody holds can't be a starting worker's.
@@ -262,28 +280,106 @@ class Dispatcher:
             for folder in (self.engine.locks.root / "runs", self.engine.locks.workers)
         )
         locks += self._remove_stale_pids()
-        if removed or logs or locks:
+        if removed or outputs or logs or locks:
             self.log.info(
-                f"Housekeeping: {removed} old run(s), {logs} run log file(s), {locks} lock file(s) removed",
+                f"Housekeeping: {removed} old run(s), {outputs} output folder(s), {logs} run log file(s),"
+                f" {locks} lock file(s) removed",
                 "worker.housekeeping",
             )
 
     def _remove_stale_pids(self) -> int:
-        """Delete pids files whose run's process is gone (its run lock is free): it can't clean them up any more."""
+        """Kill what's left of runs that ended, and delete their pids files. A running run's file stays, whether its
+        process lives or not: whoever records its end handles it (abandon)."""
         removed = 0
         for path in (self.engine.locks.root / "runs").glob("*.pids"):
-            if not is_locked(path.with_suffix(".lock")):
-                path.unlink(missing_ok=True)
-                removed += 1
+            run_id = path.stem
+            lock = FileLock(self.engine.locks.run_lock_path(run_id))
+            if is_locked(lock.path):
+                continue
+            with contextlib.suppress(TimeoutError), lock.hold(RUN_LOCK_WAIT_SECONDS):
+                run = _find(self.engine, run_id)
+                if run is not None and run.status is RunStatus.RUNNING:
+                    continue
+                kill_programs(self.engine, run_id, self.log.child(run_id=run_id), self.kill_recorded)
+                removed += not path.exists()
         return removed
 
 
-def reconcile_orphans(
-    engine: Engine, log: LogContext, *, worker_id: str = "", ignore: Container[str] = (), starting_seconds: float = 0
+def kill_programs(
+    engine: Engine, run_id: str, log: LogContext, kill: KillRecorded, *, just_stopped: bool = False
+) -> None:
+    """Kill the programs in the run's pids file, and log what was killed and what couldn't be. Never raises OSError."""
+    try:
+        report = kill(engine.locks.run_pids_path(run_id), just_stopped=just_stopped)
+    except OSError as exc:
+        log.warning(f"Couldn't kill the programs the run's process left running: {exc}", "task.kill_programs")
+        return
+    if report.killed:
+        log.info(f"Killed what the run's process left running (pid {_ids(report.killed)})", "task.kill_programs")
+    if report.unsure:
+        log.warning(
+            f"Process {_ids(report.unsure)} may be a program the run left running. It wasn't killed, because nothing"
+            " tells whether it's that program or another one that got its process ID",
+            "task.kill_programs",
+        )
+    if report.alive:
+        log.warning(f"Couldn't kill process {_ids(report.alive)}, which the run left running", "task.kill_programs")
+
+
+def _ids(pids: Sequence[int]) -> str:
+    return ", ".join(str(pid) for pid in pids)
+
+
+def _find(engine: Engine, run_id: str) -> RunRecord | None:
+    try:
+        return engine.store.get(run_id)
+    except RunNotFoundError:
+        return None
+
+
+def abandon(  # noqa: PLR0913 - what's recorded, and how to kill
+    engine: Engine,
+    run: RunRecord,
+    log: LogContext,
+    message: str,
+    *,
+    exit_code: int | None = None,
+    kill: KillRecorded = kill_recorded,
+) -> bool:
+    """Kill the programs a dead run's process left running, then record the run as abandoned, which frees its lock key.
+    False when it isn't running for that worker any more; TimeoutError when its run lock is held, by its process or by
+    someone else doing this. Nothing is recorded then.
+
+    It holds the run's lock meanwhile, so nobody takes these programs' pids file for that of a later attempt, and no
+    attempt starts in between."""
+    with FileLock(engine.locks.run_lock_path(run.run_id)).hold(RUN_LOCK_WAIT_SECONDS):
+        current = _find(engine, run.run_id)
+        if current is None or current.status is not RunStatus.RUNNING or current.worker_id != run.worker_id:
+            return False
+        kill_programs(engine, run.run_id, log, kill)
+        return engine.store.finish(
+            run.run_id,
+            RunStatus.FAILED,
+            worker_id=run.worker_id,
+            exit_code=exit_code,
+            error_code=ErrorCode.ABANDONED,
+            error_message=message,
+        )
+
+
+def reconcile_orphans(  # noqa: PLR0913 - every option is a keyword with a default
+    engine: Engine,
+    log: LogContext,
+    *,
+    worker_id: str = "",
+    ignore: Container[str] = (),
+    starting_seconds: float = 0,
+    kill: KillRecorded = kill_recorded,
 ) -> list[RunRecord]:
-    """Record every running run whose worker and process are both gone as abandoned, which frees its lock key; return
-    the orphans whose process still runs. Skips `worker_id`'s own runs and the run IDs in `ignore`. A run claimed less
-    than `starting_seconds` ago whose process hasn't recorded its ID counts as live: the process may be starting.
+    """Record every running run whose worker and process are both gone as abandoned, once the programs it left running
+    are killed; return the orphans whose process still runs. Skips `worker_id`'s own runs and the run IDs in `ignore`.
+    A run claimed less than `starting_seconds` ago whose process hasn't recorded its ID counts as live: the process may
+    be starting.
 
     Any number of processes may do this at once: each run's end is recorded, and logged, by exactly one of them."""
     live: list[RunRecord] = []
@@ -299,14 +395,15 @@ def reconcile_orphans(
         if starting_seconds and run.pid is None and (run.started_at or "") > starting_since:
             live.append(run)
             continue
-        if engine.store.finish(
-            run.run_id,
-            RunStatus.FAILED,
-            worker_id=run.worker_id,  # not the next attempt, if another worker claimed it meanwhile
-            error_code=ErrorCode.ABANDONED,
-            error_message=f"Worker {run.worker_id} and the run's process stopped before it finished",
-        ):
-            log.child(run_id=run.run_id, task=run.task, tracking_id=run.tracking_id).error(
+        run_log = log.child(run_id=run.run_id, task=run.task, tracking_id=run.tracking_id)
+        message = f"Worker {run.worker_id} and the run's process stopped before it finished"
+        try:
+            recorded = abandon(engine, run, run_log, message, kill=kill)
+        except TimeoutError:
+            live.append(run)  # someone else is killing its programs now
+            continue
+        if recorded:
+            run_log.error(
                 f"{run.task}: abandoned by stopped worker {run.worker_id}",
                 "task.abandoned",
                 code=ErrorCode.ABANDONED,

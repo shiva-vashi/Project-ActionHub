@@ -4,6 +4,7 @@ from project_action_hub.core.logging.context import (
     LogContext,
     accept_tracking_id,
     current,
+    is_run_id,
     new_run_id,
     new_tracking_id,
 )
@@ -32,6 +33,7 @@ __all__ = [
     "configure_logging",
     "configure_run_logging",
     "current",
+    "is_run_id",
     "new_run_id",
     "new_tracking_id",
     "run_log_paths",

@@ -294,7 +294,8 @@ def runs(
 ) -> None:
     """List recent runs."""
     app = _open_for_reading(ctx)
-    _print_runs(app.queue.history(status=status, task=task, limit=limit), as_json=as_json)
+    statuses = [status] if status else []
+    _print_runs(app.queue.history(statuses=statuses, task=task, limit=limit), as_json=as_json)
 
 
 @cli.command("queue")

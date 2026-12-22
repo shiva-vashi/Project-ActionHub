@@ -15,7 +15,7 @@ from helpers.config import base_config, write_config_dir
 from helpers.engine import build_registry
 from project_action_hub.core.config import load_config
 from project_action_hub.core.logging import LogContext
-from project_action_hub.core.processes import kill_recorded
+from project_action_hub.core.processes import KillReport, kill_recorded
 from project_action_hub.core.tasking import (
     Dispatcher,
     Engine,
@@ -100,12 +100,29 @@ def test_kill_recorded_kills_the_program_of_a_killed_run_process(tmp_path: Path)
 
         # Assert
         assert left_running
-        assert killed == 1
+        assert len(killed.killed) == 1
         assert not pid_file.exists()
         wait_for(lambda: not is_locked(lock_path))
     finally:
         child.kill()
         kill_recorded(pid_file)
+
+
+def test_kill_recorded_leaves_a_real_process_that_reused_the_id(tmp_path: Path) -> None:
+    # Arrange: a harmless process has the ID of a recorded program that was created at another time
+    path = tmp_path / "run.pids"
+    child = subprocess.Popen([sys.executable, "-c", "input()"], stdin=subprocess.PIPE)
+    path.write_text(f"{child.pid} win:1\n", encoding="utf-8")
+
+    # Act
+    report = kill_recorded(path)
+    still_running = child.poll() is None
+    child.communicate(b"\n")
+
+    # Assert
+    assert report == KillReport()
+    assert still_running
+    assert child.returncode == 0
 
 
 def test_worker_runs_processes_one_at_a_time_and_writes_run_logs(tmp_path: Path) -> None:

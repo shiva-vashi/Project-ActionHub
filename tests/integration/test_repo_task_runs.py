@@ -4,6 +4,7 @@ command."""
 
 import json
 import os
+import signal
 import sys
 import sysconfig
 import time
@@ -16,7 +17,9 @@ from helpers.app import make_app
 from helpers.repos import onboard_tool_repo, repo_entry, tool_manifest, write_contract_dir, write_repo, write_tool_repo
 from project_action_hub import tasks
 from project_action_hub.core.logging import LogContext
+from project_action_hub.core.processes import kill_recorded, process_identity, recorded_pids
 from project_action_hub.core.tasking import Dispatcher, RunStatus, SubprocessLauncher
+from project_action_hub.core.tasking.locks import is_locked
 
 pytestmark = pytest.mark.integration
 
@@ -34,6 +37,13 @@ def worker_for(app: tasks.App) -> Dispatcher:
     worker = Dispatcher(engine=app.engine, launcher=launcher, log=CTX)
     worker.start()
     return worker
+
+
+def until(condition: Callable[[], bool]) -> None:
+    deadline = time.monotonic() + TIMEOUT
+    while not condition():
+        assert time.monotonic() < deadline, "timed out waiting"
+        time.sleep(0.05)
 
 
 def wait_until(condition: Callable[[], bool], worker: Dispatcher) -> None:
@@ -228,3 +238,42 @@ def test_a_busy_exit_is_retried_and_the_next_attempt_starts_its_progress_afresh(
     assert (progress.attempt, progress.outcome) == (2, "succeeded")
     assert [item.item_id for item in progress.items] == ["item-0"]
     assert all("busy" not in line.message for line in progress.logs)
+
+
+def test_a_command_that_outlived_its_worker_and_run_process_is_killed_before_the_next_one_starts(
+    tmp_path: Path,
+) -> None:
+    # Arrange: a run's process runs a repository's command for a worker that is gone, then dies too
+    onboard_tool_repo(tmp_path)
+    app = make_app(tmp_path, poll_seconds=0.05)
+    run = tasks.queue_repo_task(app, "Tool-Repo", "make", {"count": 1, "sleep": 60}, ctx=CTX)
+    after = tasks.queue_repo_task(app, "Tool-Repo", "make", {"count": 1}, ctx=CTX)
+    app.engine.store.claim(run.run_id, worker_id="w-dead", host="h")
+    pids_file = app.engine.locks.run_pids_path(run.run_id)
+    launcher = SubprocessLauncher(tasks.child_command(), env=tasks.child_environment(app.config))
+    process = launcher.launch(app.queue.get(run.run_id))
+    try:
+        until(lambda: bool(recorded_pids(pids_file)))
+        command = recorded_pids(pids_file)[0]
+        run_pid = app.queue.get(run.run_id).pid
+        assert run_pid is not None
+        tasks.record_dead_runs(app, CTX)
+        while_its_process_lives = app.queue.get(run.run_id).status
+        os.kill(run_pid, getattr(signal, "SIGKILL", signal.SIGTERM))
+        until(lambda: process.poll() is not None and not is_locked(app.engine.locks.run_lock_path(run.run_id)))
+        outlived = process_identity(command) is not None
+
+        # Act: what the web UI does when a page is read
+        tasks.record_dead_runs(app, CTX)
+
+        # Assert
+        assert while_its_process_lives is RunStatus.RUNNING
+        assert outlived
+        with pytest.raises(ProcessLookupError):
+            process_identity(command)
+        assert app.queue.get(run.run_id).error_code == "abandoned"
+        assert not pids_file.exists()
+        assert app.engine.store.claim(after.run_id, worker_id="w-new", host="h") is not None
+    finally:
+        process.terminate()
+        kill_recorded(pids_file)

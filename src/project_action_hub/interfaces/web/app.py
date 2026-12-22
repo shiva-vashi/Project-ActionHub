@@ -5,8 +5,8 @@ run with its steps, a repository task's live progress and output, a cancel butto
     /repos/<repo>                    a repository's tasks, by category
     /repos/<repo>/tasks/<task>       a task's form, made from its inputs schema, and its latest runs; POST queues a
                                      run. ?from=<run_id> fills the form in from that run of the task
-    /runs                            running, queued and recent runs, and a form to queue any registered task;
-                                     ?repo= and ?status= filter them
+    /runs                            running, queued and recent runs; ?repo= and ?status= filter them. When the app
+                                     has tasks callers can queue by name, also a form for those
     /runs/<run_id>                   one run; /runs/<run_id>/progress is its progress and output, which the page polls
     /runs/<run_id>/output/<stream>   all of a repository task's stdout or stderr, as plain text
 
@@ -376,9 +376,7 @@ def recent_runs(app: tasks.App, repo: str, statuses: Collection[RunStatus]) -> l
     """The latest finished runs with one of `statuses`, of the repository `repo` or, when it's empty, of any task."""
     if repo:
         return tasks.repo_runs(app, repo, statuses=statuses, limit=RECENT)
-    if len(statuses) == 1:
-        return app.queue.history(status=next(iter(statuses)), limit=RECENT)
-    return [run for run in app.queue.history(limit=RECENT) if run.status in statuses]
+    return app.queue.history(statuses=statuses, limit=RECENT)
 
 
 def can_repeat(app: tasks.App, run: RunRecord) -> bool:

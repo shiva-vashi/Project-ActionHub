@@ -13,6 +13,7 @@ import pytest
 from helpers.clock import FakeClock
 from helpers.engine import claim, make_engine, submit
 from project_action_hub.core.logging import LogContext
+from project_action_hub.core.processes import KillReport
 from project_action_hub.core.tasking import Dispatcher, Engine, RunRecord, RunStatus, SubprocessLauncher, execute_run
 from project_action_hub.core.tasking.dispatcher import reconcile_orphans, remove_older
 from project_action_hub.core.tasking.locks import FileLock
@@ -54,6 +55,25 @@ class FakeLauncher:
             process.code = 9
         self.processes[run.run_id] = process
         return process
+
+
+@dataclass
+class Killer:
+    """Stands in for kill_recorded: notes which run's pids file it got, and the run's status at that moment."""
+
+    engine: Engine
+    report: KillReport = field(default_factory=KillReport)
+    error: OSError | None = None
+    calls: list[tuple[str, RunStatus | None]] = field(default_factory=list)
+
+    def __call__(self, path: Path, *, just_stopped: bool) -> KillReport:
+        assert not just_stopped
+        known = self.engine.store.stored([path.stem])
+        self.calls.append((path.stem, self.engine.store.get(path.stem).status if known else None))
+        if self.error:
+            raise self.error
+        path.unlink(missing_ok=True)
+        return self.report
 
 
 def dispatcher(engine: Engine, launcher: FakeLauncher, clock: FakeClock, worker_id: str = "w-test") -> Dispatcher:
@@ -365,10 +385,10 @@ def test_tick_force_stop_kills_the_programs_the_run_recorded_after_its_process(t
     run = submit(engine, "echo", {"text": "a"})
     events: list[str] = []
 
-    def kill_recorded(path: Path) -> int:
+    def kill_recorded(path: Path, *, just_stopped: bool) -> KillReport:
         terminated = launcher.processes[run.run_id].terminated
-        events.append(f"kill {path.name} after terminate={terminated}")
-        return 1
+        events.append(f"kill {path.name} after terminate={terminated}, just_stopped={just_stopped}")
+        return KillReport(killed=(1,))
 
     worker = dispatcher(engine, launcher, clock)
     worker.kill_recorded = kill_recorded
@@ -381,7 +401,7 @@ def test_tick_force_stop_kills_the_programs_the_run_recorded_after_its_process(t
     worker.tick()
 
     # Assert
-    assert events == [f"kill {run.run_id}.pids after terminate=True"]
+    assert events == [f"kill {run.run_id}.pids after terminate=True, just_stopped=True"]
 
 
 def test_tick_orphan_of_a_stopped_worker_is_abandoned_when_its_process_is_gone(tmp_path: Path) -> None:
@@ -509,24 +529,32 @@ def test_housekeeping_prunes_old_runs_logs_and_stale_lock_files(tmp_path: Path) 
     assert not lock_file.exists()
 
 
-def test_housekeeping_removes_pids_files_only_of_runs_whose_process_is_gone(tmp_path: Path) -> None:
-    # Arrange: one run's process still holds its run lock, the other's is gone
+def test_housekeeping_kills_what_ended_runs_left_and_removes_their_pids_files(tmp_path: Path) -> None:
+    # Arrange: one run's process still holds its run lock; one is dead but its live worker hasn't recorded that yet; one
+    # has ended
     clock = FakeClock()
     engine = make_engine(tmp_path, clock=clock)
     live_lock = FileLock(engine.locks.run_lock_path("run-live"))
     live_lock.try_acquire()
-    live, gone = engine.locks.run_pids_path("run-live"), engine.locks.run_pids_path("run-gone")
-    live.write_text("123\n", encoding="utf-8")
-    gone.write_text("456\n", encoding="utf-8")
+    unrecorded = claim(engine, submit(engine, "echo", {"text": "a"}), worker_id="w-other")
+    other_worker = FileLock(engine.locks.worker_lock_path("w-other"))
+    other_worker.try_acquire()
+    names = ("run-live", unrecorded.run_id, "run-gone")
+    paths = [engine.locks.run_pids_path(name) for name in names]
+    for path in paths:
+        path.write_text("123 a\n", encoding="utf-8")
+    killer = Killer(engine)
     worker = dispatcher(engine, FakeLauncher(engine), clock)
+    worker.kill_recorded = killer
 
     # Act
     worker.tick()
 
     # Assert
-    assert live.exists()
-    assert not gone.exists()
+    assert killer.calls == [("run-gone", None)]
+    assert [path.exists() for path in paths] == [True, True, False]
     live_lock.release()
+    other_worker.release()
 
 
 def test_remove_older_skips_held_lock_files(tmp_path: Path) -> None:
@@ -678,10 +706,158 @@ def test_reconcile_orphans_leaves_an_attempt_claimed_meanwhile(tmp_path: Path, m
     engine.store.requeue(run.run_id, delay_seconds=0, error_code="timeout", error_message="slow")
     claim(engine, run, worker_id="w-new")
     monkeypatch.setattr(engine.store, "running", lambda: stale)
+    killer = Killer(engine)
 
     # Act
-    reconcile_orphans(engine, LogContext.start())
+    reconcile_orphans(engine, LogContext.start(), kill=killer)
 
     # Assert
+    assert killer.calls == []
     record = engine.store.get(run.run_id)
     assert (record.status, record.worker_id, record.attempt) == (RunStatus.RUNNING, "w-new", 2)
+
+
+def test_tick_dead_process_has_its_programs_killed_before_the_run_is_abandoned(tmp_path: Path) -> None:
+    # Arrange
+    clock = FakeClock()
+    engine = make_engine(tmp_path, clock=clock)
+    run = submit(engine, "echo", {"text": "a"})
+    killer = Killer(engine)
+    worker = dispatcher(engine, FakeLauncher(engine, mode="die"), clock)
+    worker.kill_recorded = killer
+
+    # Act
+    worker.tick()
+    worker.tick()
+
+    # Assert
+    assert killer.calls == [(run.run_id, RunStatus.RUNNING)]
+    assert engine.store.get(run.run_id).error_code == "abandoned"
+
+
+def test_tick_process_that_recorded_its_end_has_nothing_killed(tmp_path: Path) -> None:
+    # Arrange
+    clock = FakeClock()
+    engine = make_engine(tmp_path, clock=clock)
+    submit(engine, "echo", {"text": "a"})
+    killer = Killer(engine)
+    worker = dispatcher(engine, FakeLauncher(engine), clock)
+    worker.kill_recorded = killer
+
+    # Act
+    worker.tick()
+    worker.tick()
+
+    # Assert
+    assert killer.calls == []
+
+
+def test_tick_dead_process_whose_run_lock_is_held_is_recorded_at_a_later_pass(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Arrange
+    monkeypatch.setattr("project_action_hub.core.tasking.dispatcher.RUN_LOCK_WAIT_SECONDS", 0.01)
+    clock = FakeClock()
+    engine = make_engine(tmp_path, clock=clock)
+    run = submit(engine, "echo", {"text": "a"})
+    worker = dispatcher(engine, FakeLauncher(engine, mode="die"), clock)
+    worker.tick()
+    held = FileLock(engine.locks.run_lock_path(run.run_id))
+    held.try_acquire()
+
+    # Act
+    worker.tick()
+    while_held = engine.store.get(run.run_id).status
+    held.release()
+    worker.tick()
+
+    # Assert
+    assert while_held is RunStatus.RUNNING
+    assert engine.store.get(run.run_id).error_code == "abandoned"
+    assert engine.locks.slots.free() == 1
+
+
+def test_reconcile_orphans_kills_the_programs_of_a_dead_run_before_recording_it(tmp_path: Path) -> None:
+    # Arrange
+    engine = make_engine(tmp_path)
+    run = claim(engine, submit(engine, "echo", {"text": "a"}, lock_key="a"), worker_id="w-dead")
+    killer = Killer(engine)
+
+    # Act
+    reconcile_orphans(engine, LogContext.start(), kill=killer)
+    reconcile_orphans(engine, LogContext.start(), kill=killer)
+
+    # Assert
+    assert killer.calls == [(run.run_id, RunStatus.RUNNING)]
+    assert engine.store.get(run.run_id).error_code == "abandoned"
+
+
+def test_reconcile_orphans_while_someone_else_kills_leaves_the_run_running(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Arrange: the first one is still killing when the second one looks
+    monkeypatch.setattr("project_action_hub.core.tasking.dispatcher.RUN_LOCK_WAIT_SECONDS", 0.01)
+    engine = make_engine(tmp_path)
+    run = claim(engine, submit(engine, "echo", {"text": "a"}), worker_id="w-dead")
+    second = Killer(engine)
+    seen: list[list[RunRecord]] = []
+
+    def slow_kill(path: Path, *, just_stopped: bool) -> KillReport:
+        seen.append(reconcile_orphans(engine, LogContext.start(), kill=second))
+        return KillReport()
+
+    # Act
+    first = reconcile_orphans(engine, LogContext.start(), kill=slow_kill)
+
+    # Assert
+    assert [[r.run_id for r in live] for live in seen] == [[run.run_id]]
+    assert (first, second.calls) == ([], [])
+    assert engine.store.get(run.run_id).error_code == "abandoned"
+
+
+@pytest.mark.parametrize(
+    ("report", "error", "message"),
+    [
+        (KillReport(killed=(7,)), None, "Killed what the run's process left running (pid 7)"),
+        (KillReport(unsure=(7, 8)), None, "Process 7, 8 may be a program the run left running"),
+        (KillReport(alive=(7,)), None, "Couldn't kill process 7"),
+        (KillReport(), PermissionError("in use"), "Couldn't kill the programs the run's process left running: in use"),
+    ],
+    ids=["killed", "unsure", "alive", "unreadable"],
+)
+def test_reconcile_orphans_logs_what_it_killed_or_couldnt_and_records_the_run(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, report: KillReport, error: OSError | None, message: str
+) -> None:
+    # Arrange
+    engine = make_engine(tmp_path)
+    run = claim(engine, submit(engine, "echo", {"text": "a"}), worker_id="w-dead")
+
+    # Act
+    with caplog.at_level("INFO"):
+        reconcile_orphans(engine, LogContext.start(), kill=Killer(engine, report, error))
+
+    # Assert
+    assert message in caplog.text
+    assert engine.store.get(run.run_id).error_code == "abandoned"
+
+
+def test_housekeeping_removes_the_output_folder_with_its_run(tmp_path: Path) -> None:
+    # Arrange: a run that finished 40 days ago, and one of today
+    clock = FakeClock()
+    engine = make_engine(tmp_path, clock=clock)
+    old = submit(engine, "echo", {"text": "a"})
+    engine.store.request_cancel(old.run_id)
+    clock.advance(40 * 86400)
+    new = submit(engine, "echo", {"text": "a"}, priority=0)
+    engine.store.request_cancel(new.run_id)
+    folders = [engine.config.paths.output_dir / run.run_id for run in (old, new)]
+    past = clock.current.timestamp() - 40 * 86400
+    for folder in folders:
+        folder.mkdir()
+        os.utime(folder, (past, past))
+
+    # Act
+    dispatcher(engine, FakeLauncher(engine), clock).tick()
+
+    # Assert
+    assert [folder.exists() for folder in folders] == [False, True]
