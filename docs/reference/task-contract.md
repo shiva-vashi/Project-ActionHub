@@ -242,9 +242,8 @@ A worker then runs it in its own process:
 1. It reads the repository's manifest copy and builds the command line with `validate.py`'s `build_argv`.
 2. For an `exclusive` task, it waits for the repository's run lock.
 3. It starts the command in `invoke.cwd` (which must stay inside the repository), never through a shell. The command
-   gets ActionHub's environment without ActionHub's own settings (`APP_ENV`, `APP_CONFIG_DIR`, `APP_SECRETS_FILE`
-   and `APP__*`), plus `ACTIONHUB_RUN_ID` and `ACTIONHUB_EVENTS_FILE`. Its output goes to `stdout.txt` and
-   `stderr.txt`, and its events to `events.jsonl`, all in the run's output folder (`<output_dir>/<run_id>/`).
+   gets [its own environment](#the-commands-environment). Its output goes to `stdout.txt` and `stderr.txt`, and its
+   events to `events.jsonl`, all in the run's output folder (`<output_dir>/<run_id>/`).
 4. While it runs, ActionHub reads each new whole line of the events file and checks it with `event_problems`. A line
    that breaks the contract, or carries another run's ID, is skipped and logged as a warning on the run's page, in
    its place among the events' own log lines. If the database or the events file can't be used for a moment, the
@@ -267,6 +266,27 @@ A worker then runs it in its own process:
 
 Inputs that no longer fit the manifest copy fail the run with `repo_invalid_input`. A missing program or working
 folder fails it with `repo_not_found`.
+
+### The command's environment
+
+The command gets ActionHub's environment variables, with these changes:
+
+| Variable | Change |
+|---|---|
+| `ACTIONHUB_RUN_ID`, `ACTIONHUB_EVENTS_FILE` | Set for the run ([Progress events](#progress-events)) |
+| `APP_ENV`, `APP_CONFIG_DIR`, `APP_SECRETS_FILE`, `APP__*` | Removed: they are ActionHub's own settings |
+| `VIRTUAL_ENV`, `VIRTUAL_ENV_PROMPT` | Removed: they name ActionHub's virtual environment |
+| `UV_PROJECT_ENVIRONMENT` | Removed when it names ActionHub's virtual environment, else kept |
+| `PATH` | The scripts folder of ActionHub's virtual environment is removed. The other entries keep their order |
+| `PYTHONIOENCODING` | Set to `utf-8`, unless it's already set |
+
+So a manifest whose `invoke.command` starts with plain `python` gets the machine's Python, the first one on `PATH`,
+even though `uv run` puts ActionHub's own first. That Python must have the packages the app needs; `uv run python`
+uses the app's own environment instead.
+
+ActionHub reads `stdout.txt` and `stderr.txt` as UTF-8. `PYTHONIOENCODING` makes Python commands write them that way,
+where Windows would use its own code page. It doesn't change how the app reads its files. A command that isn't Python
+must write UTF-8 itself, or its non-ASCII characters can show as `�`.
 
 The run's progress is kept in the database (see [Tasks](../operations/tasks.md#tables)): `done` and `total` from the
 latest `progress`, every item with its status and error, the `run.finished` outcome, and a log line for every event

@@ -2,6 +2,10 @@
 repository's command line, records its progress events and maps its exit code; a cancel or the timeout stops the
 command."""
 
+import json
+import os
+import sys
+import sysconfig
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -18,6 +22,11 @@ pytestmark = pytest.mark.integration
 
 CTX = LogContext.start("trk-repo-integration")
 TIMEOUT = 60.0
+# Prints its environment, with text that cp1252 (Windows' default for redirected output) can't write.
+REPORT_SCRIPT = """
+import json, os
+print(json.dumps({"text": "\u0915\u0948\u0932\u093e\u0936 \u2713", "env": dict(os.environ)}, ensure_ascii=False))
+"""
 
 
 def worker_for(app: tasks.App) -> Dispatcher:
@@ -121,6 +130,34 @@ def test_run_here_runs_a_prints_only_task_in_the_repository(tmp_path: Path) -> N
     assert code == 0
     assert record.result is not None
     assert record.result["output"].strip() == f"hello from {root.resolve()}; APP_ENV=-"
+
+
+def test_a_command_gets_no_trace_of_the_hubs_venv_and_writes_utf8(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Arrange: the environment `uv run` gives ActionHub
+    root = onboard_tool_repo(tmp_path)
+    (root / "tool.py").write_text(REPORT_SCRIPT, encoding="utf-8")
+    scripts = sysconfig.get_path("scripts")
+    monkeypatch.setenv("VIRTUAL_ENV", sys.prefix)
+    monkeypatch.setenv("PATH", os.pathsep.join([scripts, str(tmp_path)]))
+    monkeypatch.delenv("PYTHONIOENCODING", raising=False)
+    monkeypatch.delenv("PYTHONUTF8", raising=False)
+    app = make_app(tmp_path)
+    run = tasks.queue_repo_task(app, "Tool-Repo", "hello", ctx=CTX)
+
+    # Act
+    code = tasks.run_here(app, run.run_id)
+
+    # Assert
+    record = app.queue.get(run.run_id)
+    assert code == 0, record.error_message
+    assert record.result is not None
+    report = json.loads(record.result["output"])
+    assert report["text"] == "\u0915\u0948\u0932\u093e\u0936 \u2713"
+    assert "VIRTUAL_ENV" not in report["env"]
+    assert report["env"]["PATH"] == str(tmp_path)
+    assert report["env"]["PYTHONIOENCODING"] == "utf-8"
 
 
 def test_a_run_uses_the_manifest_copy_saved_at_reload_not_the_live_manifest(tmp_path: Path) -> None:

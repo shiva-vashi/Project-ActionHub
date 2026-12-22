@@ -96,3 +96,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - A database or file failure while recording a repository task's progress, such as `database is locked`, no longer
   kills the task's command or fails a run whose command succeeded: it's logged as a warning, and the events are kept
   and recorded at the next poll ([Task contract](docs/reference/task-contract.md#running-a-repository-task)).
+- A repository's command no longer gets ActionHub's own virtual environment (`VIRTUAL_ENV` and its scripts folder on
+  `PATH`), so a manifest that runs plain `python` gets the machine's Python
+  ([Task contract](docs/reference/task-contract.md#the-commands-environment)).
+- Non-ASCII output of a repository's Python command is readable on Windows: `PYTHONIOENCODING` is set to `utf-8` for
+  the command, unless it's already set ([Task contract](docs/reference/task-contract.md#the-commands-environment)).

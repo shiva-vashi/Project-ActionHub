@@ -84,6 +84,27 @@ def test_find_program_keeps_a_path_and_searches_path_for_a_name() -> None:
     assert Path(found).parent == Path(folder)
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Windows ignores the case of variable names")
+def test_find_program_reads_path_in_any_case_on_windows() -> None:
+    # Arrange
+    folder = Path(sys.executable).parent
+
+    # Act
+    found = find_program(Path(sys.executable).stem, {"Path": str(folder)})
+
+    # Assert
+    assert Path(found).parent == folder
+
+
+def test_find_program_without_a_path_doesnt_search_the_hubs_own(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Arrange
+    monkeypatch.setenv("PATH", str(Path(sys.executable).parent))
+
+    # Act / Assert
+    with pytest.raises(ProgramNotFoundError):
+        find_program(Path(sys.executable).stem, {})
+
+
 def test_run_keeps_the_program_pid_in_the_pid_file_while_it_runs(tmp_path: Path) -> None:
     # Arrange
     pid_file = tmp_path / "locks" / "run.pids"

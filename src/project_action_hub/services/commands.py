@@ -86,10 +86,17 @@ def find_program(program: str, env: Mapping[str, str]) -> str:
     """The program's full path: a path as given, else the first match on the command's PATH."""
     if os.path.dirname(program):  # noqa: PTH120 - a str check, the path may not exist
         return program
-    found = shutil.which(program, path=env.get("PATH"))
+    # "" when the command has no PATH: with None, shutil.which would search ActionHub's own.
+    path = next((value for name, value in env.items() if is_path_variable(name)), "")
+    found = shutil.which(program, path=path)
     if found is None:
         raise ProgramNotFoundError(f"The program {program!r} isn't on PATH")
     return found
+
+
+def is_path_variable(name: str) -> bool:
+    """Whether `name` is the PATH variable. Windows ignores the case of variable names and often spells it Path."""
+    return (name.upper() if os.name == "nt" else name) == "PATH"
 
 
 def kill_tree(process: subprocess.Popen[bytes]) -> None:

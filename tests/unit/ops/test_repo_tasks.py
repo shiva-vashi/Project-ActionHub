@@ -5,6 +5,7 @@ import dataclasses
 import itertools
 import json
 import logging
+import os
 import sqlite3
 import time
 from collections.abc import Callable
@@ -28,6 +29,7 @@ from project_action_hub.ops.repo_tasks import (
     RepoRunTools,
     RepoTaskParams,
     outcome_of,
+    repo_environment,
     run_repo_task,
 )
 from project_action_hub.ops.repo_tasks.events import EventProblem, EventReader
@@ -164,6 +166,105 @@ def params_of(ctx: TaskContext) -> RepoTaskParams:
     return RepoTaskParams.model_validate(ctx.run.params)
 
 
+# The command's environment
+
+VENV = str(Path("/hub/.venv"))
+SCRIPTS = str(Path(VENV) / ("Scripts" if os.name == "nt" else "bin"))
+WINDOWS_ONLY = pytest.mark.skipif(os.name != "nt", reason="Windows ignores case in paths and variable names")
+
+
+def environment_of(environ: dict[str, str], own_venv: str | None = VENV) -> dict[str, str]:
+    """repo_environment() without the two variables that name the run."""
+    env = repo_environment(environ, run_id="run-1", events_file=Path("events.jsonl"), own_venv=own_venv)
+    return {name: value for name, value in env.items() if not name.startswith("ACTIONHUB_")}
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        pytest.param(SCRIPTS, id="as_is"),
+        pytest.param(SCRIPTS + os.sep, id="trailing_separator"),
+        pytest.param(f'"{SCRIPTS}"', id="quoted"),
+        pytest.param(f'"{SCRIPTS}{os.sep}"', id="quoted_with_trailing_separator"),
+        pytest.param(SCRIPTS.upper(), id="other_case", marks=WINDOWS_ONLY),
+        pytest.param(SCRIPTS.replace(os.sep, "/"), id="forward_slashes"),
+    ],
+)
+def test_repo_environment_removes_only_the_venv_scripts_folder_from_path(entry: str) -> None:
+    # Arrange: a repeated entry, an empty one, a quoted one, and folders that only look like the scripts folder
+    others = ["/tools", "", '"/with space/"', VENV, SCRIPTS + "-other", "/tools"]
+    path = os.pathsep.join([entry, *others[:3], entry, *others[3:]])
+
+    # Act
+    env = environment_of({"PATH": path})
+
+    # Assert
+    assert env["PATH"].split(os.pathsep) == others
+
+
+def test_repo_environment_drops_the_variables_that_name_the_venv() -> None:
+    # Arrange
+    environ = {
+        "VIRTUAL_ENV": VENV,
+        "VIRTUAL_ENV_PROMPT": "hub",
+        "UV_PROJECT_ENVIRONMENT": VENV + os.sep,
+        "UV_CACHE_DIR": "/cache",
+    }
+
+    # Act
+    env = environment_of(environ)
+
+    # Assert
+    assert env == {"UV_CACHE_DIR": "/cache", "PYTHONIOENCODING": "utf-8"}
+
+
+def test_repo_environment_keeps_a_uv_project_environment_that_isnt_the_hubs() -> None:
+    # Act: a relative folder is each project's own
+    env = environment_of({"UV_PROJECT_ENVIRONMENT": ".venv-win"})
+
+    # Assert
+    assert env["UV_PROJECT_ENVIRONMENT"] == ".venv-win"
+
+
+def test_repo_environment_outside_a_venv_keeps_path_as_it_is() -> None:
+    # Arrange
+    path = os.pathsep.join(["/tools", SCRIPTS, ""])
+
+    # Act
+    env = environment_of({"PATH": path}, own_venv=None)
+
+    # Assert
+    assert env == {"PATH": path, "PYTHONIOENCODING": "utf-8"}
+
+
+def test_repo_environment_removes_the_active_venv_when_the_hub_runs_outside_it() -> None:
+    # Act
+    env = environment_of({"VIRTUAL_ENV": VENV, "PATH": os.pathsep.join([SCRIPTS, "/tools"])}, own_venv=None)
+
+    # Assert
+    assert env == {"PATH": "/tools", "PYTHONIOENCODING": "utf-8"}
+
+
+@WINDOWS_ONLY
+def test_repo_environment_ignores_the_case_of_variable_names_on_windows() -> None:
+    # Arrange
+    environ = {"Path": os.pathsep.join([SCRIPTS, "/tools"]), "Virtual_Env": VENV, "PythonIoEncoding": "latin-1"}
+
+    # Act
+    env = environment_of(environ)
+
+    # Assert
+    assert env == {"Path": "/tools", "PythonIoEncoding": "latin-1"}
+
+
+def test_repo_environment_keeps_the_output_encoding_already_set() -> None:
+    # Act
+    env = environment_of({"PYTHONIOENCODING": "utf-8:replace"})
+
+    # Assert
+    assert env == {"PYTHONIOENCODING": "utf-8:replace"}
+
+
 # Running
 
 
@@ -204,7 +305,11 @@ def test_run_repo_task_runs_the_command_and_records_its_progress(hub: Harness) -
     assert command.cwd == hub.root.resolve()
     assert command.env["ACTIONHUB_RUN_ID"] == run_id
     assert command.env["ACTIONHUB_EVENTS_FILE"] == str(ctx.output_dir / "events.jsonl")
-    assert {k: v for k, v in command.env.items() if not k.startswith("ACTIONHUB_")} == {"PATH": "/bin", "KEEP": "yes"}
+    assert {k: v for k, v in command.env.items() if not k.startswith("ACTIONHUB_")} == {
+        "PATH": "/bin",
+        "KEEP": "yes",
+        "PYTHONIOENCODING": "utf-8",
+    }
     assert progress is not None
     assert (progress.done, progress.total, progress.reported_outcome, progress.outcome) == (
         1,
