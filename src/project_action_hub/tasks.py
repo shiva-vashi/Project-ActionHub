@@ -61,6 +61,7 @@ from project_action_hub.core.tasking import (
     execute_run,
     open_engine,
     reconcile_orphans,
+    scope_loader,
 )
 from project_action_hub.core.tasking.locks import CONSOLE_WORKER_PREFIX, WORKER_LOCK_WAIT_SECONDS, FileLock
 from project_action_hub.ops import repo_tasks
@@ -192,7 +193,13 @@ def open_app(  # noqa: PLR0913 - every option is a keyword with a default
 ) -> App:
     """Load the config, open the engine (runtime folders and database) and, unless told not to, start logging."""
     config = load_config(config_dir=config_dir, environment=environment, environ=environ, overrides=overrides)
-    engine = open_engine(config, registry or REGISTRY, clock=clock, migrations=MIGRATIONS)
+    engine = open_engine(
+        config,
+        registry or REGISTRY,
+        clock=clock,
+        migrations=MIGRATIONS,
+        load_scope=scope_loader(config, environ=environ, overrides=overrides),
+    )
     if configure_logs:
         configure_logging(
             config.settings.logging,
@@ -536,7 +543,9 @@ def run_claimed(run_id: str, *, environ: Mapping[str, str] | None = None, regist
         run_id,
         console_level="WARNING",
     )
-    engine = open_engine(config, registry or REGISTRY, migrations=MIGRATIONS)
+    engine = open_engine(
+        config, registry or REGISTRY, migrations=MIGRATIONS, load_scope=scope_loader(config, environ=environ)
+    )
     return execute_run(engine, run_id)
 
 

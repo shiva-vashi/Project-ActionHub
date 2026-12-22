@@ -10,7 +10,6 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from project_action_hub.core.config import load_config
 from project_action_hub.core.exceptions import TaskCancelledError
 from project_action_hub.core.logging import Category, ErrorCode, ErrorInfo, LogContext
 from project_action_hub.core.tasking.context import TaskContext
@@ -56,9 +55,7 @@ def _execute(engine: Engine, record: RunRecord, log: LogContext) -> int:
     except ValidationError as exc:
         return _fail(engine, record, log, ErrorCode.VALIDATION, f"Invalid inputs: {exc}")
 
-    config = engine.config
-    if record.scope:
-        config = load_config(config_dir=config.config_dir, environment=config.environment.value, scope=record.scope)
+    config = engine.load_scope(record.scope) if record.scope else engine.config
     output_dir = config.paths.output_dir / record.run_id
     output_dir.mkdir(parents=True, exist_ok=True)
     ctx = TaskContext(

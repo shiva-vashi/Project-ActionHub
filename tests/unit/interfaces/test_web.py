@@ -10,6 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from helpers.app import dead_run, make_app, running_worker, write_output
+from helpers.engine import build_registry
 from helpers.repos import (
     inputs_manifest,
     manifest,
@@ -71,6 +72,20 @@ def test_submit_form_queues_and_redirects_to_the_run(tmp_path: Path) -> None:
     run_id = response.headers["location"].rsplit("/", 1)[1]
     record = app.queue.get(run_id)
     assert (record.priority, record.dry_run, record.source, record.params) == (5, True, "web", {"name": "Ada"})
+
+
+def test_submit_form_invalid_scope_name_is_bad_input(tmp_path: Path) -> None:
+    # Arrange
+    app = make_app(tmp_path, registry=build_registry())
+    http = TestClient(web.create_app(app))
+
+    # Act
+    response = http.post("/runs", data={"task": "per-scope", "scope": "Bad Scope"}, headers=SAME_SITE)
+
+    # Assert
+    assert response.status_code == 422
+    assert "Scope &#39;Bad Scope&#39; isn&#39;t a valid name" in response.text
+    assert app.queue.queued() == []
 
 
 @pytest.mark.parametrize(

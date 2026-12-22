@@ -36,32 +36,11 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from project_action_hub import __version__, tasks
-from project_action_hub.core.exceptions import (
-    AppError,
-    ConfigError,
-    InvalidRunStateError,
-    OutputNotFoundError,
-    RepoCatalogError,
-    RepoNotFoundError,
-    RunNotFoundError,
-    ScheduleNotFoundError,
-    UnknownTaskError,
-)
-from project_action_hub.core.tasking import InvalidRequestError, RunRecord, RunStatus, StepRecord
-from project_action_hub.interfaces.http import add_common_middleware, plain_text, request_log
+from project_action_hub.core.exceptions import AppError
+from project_action_hub.core.tasking import RunRecord, RunStatus, StepRecord
+from project_action_hub.interfaces.http import add_common_middleware, error_status, plain_text, request_log
 
 SOURCE = "api"
-ERROR_STATUS: dict[type[AppError], int] = {
-    UnknownTaskError: status.HTTP_404_NOT_FOUND,
-    RunNotFoundError: status.HTTP_404_NOT_FOUND,
-    RepoNotFoundError: status.HTTP_404_NOT_FOUND,
-    OutputNotFoundError: status.HTTP_404_NOT_FOUND,
-    ScheduleNotFoundError: status.HTTP_404_NOT_FOUND,
-    RepoCatalogError: status.HTTP_503_SERVICE_UNAVAILABLE,
-    InvalidRunStateError: status.HTTP_409_CONFLICT,
-    InvalidRequestError: status.HTTP_422_UNPROCESSABLE_CONTENT,
-    ConfigError: status.HTTP_422_UNPROCESSABLE_CONTENT,
-}
 
 
 class SubmitRequest(BaseModel):
@@ -126,9 +105,8 @@ def create_app(app: tasks.App) -> FastAPI:
 
     @api.exception_handler(AppError)
     async def app_error(request: Request, exc: AppError) -> JSONResponse:
-        code = next((code for kind, code in ERROR_STATUS.items() if isinstance(exc, kind)), status.HTTP_400_BAD_REQUEST)
         body = {"error": type(exc).__name__, "detail": str(exc), "tracking_id": request_log(request).tracking_id}
-        return JSONResponse(body, status_code=code)
+        return JSONResponse(body, status_code=error_status(exc))
 
     @api.get("/health")
     def health() -> dict[str, str | int]:

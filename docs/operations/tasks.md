@@ -1,6 +1,6 @@
 ---
 title: Tasks
-last_updated: 2026-12-21
+last_updated: 2026-12-22
 ---
 
 # Tasks
@@ -78,6 +78,14 @@ and executes the task. Its exit code:
 | `2` | crashed before it could record a result |
 | `3` | busy: the run is not claimed, already finished, or another process is executing it |
 | `4` | cancelled |
+
+A run whose process can't be started ends as `failed` and isn't retried: error code `dependency_missing` when the
+operating system refused to start it, `unknown` for any other error. Its slots are freed, the worker logs the error
+(`task.launch`) and carries on with the other runs.
+
+A scope's config is loaded like the app's own: environment variables and the caller's overrides win over the scope's file
+([Configuration](../reference/configuration.md#layers)). The child gets the worker's environment variables, but not
+overrides given to the worker in code; a `--now` run, which starts no child, keeps both.
 
 ## Retries and timeouts
 

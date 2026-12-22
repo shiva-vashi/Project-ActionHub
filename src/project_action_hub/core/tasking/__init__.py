@@ -9,7 +9,7 @@ from project_action_hub.core.tasking.dispatcher import (
     SubprocessLauncher,
     reconcile_orphans,
 )
-from project_action_hub.core.tasking.engine import Engine, open_engine
+from project_action_hub.core.tasking.engine import Engine, open_engine, scope_loader
 from project_action_hub.core.tasking.executor import (
     EXIT_BUSY,
     EXIT_CANCELLED,
@@ -52,4 +52,5 @@ __all__ = [
     "open_engine",
     "reconcile_orphans",
     "run_steps",
+    "scope_loader",
 ]

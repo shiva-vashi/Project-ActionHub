@@ -1,6 +1,6 @@
 ---
 title: Logging
-last_updated: 2026-12-21
+last_updated: 2026-12-22
 ---
 
 # Logging
@@ -76,7 +76,7 @@ schema's version, `1`), `log.level` (`debug`, `info`, `warning` or `error`: `CRI
 | `http_4xx` | no | other HTTP 4xx |
 | `config` | no | `ConfigError` |
 | `validation` | no | pydantic `ValidationError` |
-| `dependency_missing` | no | `ImportError` |
+| `dependency_missing` | no | `ImportError`, or a run whose process couldn't be started |
 | `interrupted` | no | Ctrl+C |
 | `repo_busy` | yes | a repository's command exited with a code its manifest maps to `busy` |
 | `repo_failed`, `repo_crashed` | only when the task's manifest says that's safe | a repository's command exited with a code its manifest maps to `failed` or `crashed` (an unlisted code is `failed`) |

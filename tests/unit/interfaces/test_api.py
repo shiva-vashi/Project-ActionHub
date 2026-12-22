@@ -6,6 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from helpers.app import dead_run, make_app, running_worker, write_output
+from helpers.engine import build_registry
 from helpers.repos import onboard_tool_repo
 from project_action_hub import tasks
 from project_action_hub.core.exceptions import ConfigError
@@ -107,6 +108,17 @@ def test_submit_errors_map_to_status_codes(tmp_path: Path, body: dict[str, objec
     assert response.status_code == status
     assert response.json()["error"] == error
     assert response.json()["tracking_id"] == response.headers[TRACKING_HEADER]
+
+
+def test_submit_invalid_scope_name_is_bad_input(tmp_path: Path) -> None:
+    # Arrange
+    http = TestClient(api.create_app(make_app(tmp_path, registry=build_registry())))
+
+    # Act
+    response = http.post("/runs", json={"task": "per-scope", "scope": "Bad Scope"})
+
+    # Assert
+    assert (response.status_code, response.json()["error"]) == (422, "ConfigError")
 
 
 def test_submit_refuses_the_internal_repo_task_by_name(tmp_path: Path) -> None:

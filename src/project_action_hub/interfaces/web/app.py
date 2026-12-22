@@ -39,7 +39,6 @@ from project_action_hub import __version__, tasks
 from project_action_hub.core.clock import to_iso
 from project_action_hub.core.exceptions import (
     AppError,
-    InvalidRunStateError,
     OutputNotFoundError,
     RepoCatalogError,
     RepoNotFoundError,
@@ -48,7 +47,7 @@ from project_action_hub.core.exceptions import (
     UnknownTaskError,
 )
 from project_action_hub.core.tasking import InvalidRequestError, RunRecord, RunStatus
-from project_action_hub.interfaces.http import add_common_middleware, plain_text, request_log
+from project_action_hub.interfaces.http import add_common_middleware, error_status, plain_text, request_log
 from project_action_hub.interfaces.web.forms import Prefill, fields_for, parse_inputs, posted_inputs, prefill
 
 SOURCE = "web"
@@ -60,16 +59,6 @@ FINISHED = (RunStatus.SUCCEEDED, RunStatus.FAILED, RunStatus.CANCELLED)
 MAX_PRIORITY = 2**63 - 1  # what the database's integer holds
 PROGRESS_LOG_LINES = 200  # a run's latest log lines its page shows
 OTHER = "Other"  # the group of tasks without a category
-ERROR_STATUS: dict[type[AppError], int] = {
-    UnknownTaskError: status.HTTP_404_NOT_FOUND,
-    RunNotFoundError: status.HTTP_404_NOT_FOUND,
-    RepoNotFoundError: status.HTTP_404_NOT_FOUND,
-    OutputNotFoundError: status.HTTP_404_NOT_FOUND,
-    ScheduleNotFoundError: status.HTTP_404_NOT_FOUND,
-    InvalidRunStateError: status.HTTP_409_CONFLICT,
-    InvalidRequestError: status.HTTP_422_UNPROCESSABLE_CONTENT,
-    RepoCatalogError: status.HTTP_503_SERVICE_UNAVAILABLE,
-}
 
 
 SECTIONS = {
@@ -279,8 +268,7 @@ def create_app(app: tasks.App) -> FastAPI:
 
     @web.exception_handler(AppError)
     async def app_error(request: Request, exc: AppError) -> HTMLResponse:
-        code = next((code for kind, code in ERROR_STATUS.items() if isinstance(exc, kind)), status.HTTP_400_BAD_REQUEST)
-        return page(request, "error.html", code, message=str(exc))
+        return page(request, "error.html", error_status(exc), message=str(exc))
 
     add_repo_routes(web, pages, Depends(same_origin))
     add_schedule_routes(web, pages, Depends(same_origin))

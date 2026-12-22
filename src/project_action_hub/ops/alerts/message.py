@@ -7,6 +7,7 @@ characters are escaped.
 
 import re
 import unicodedata
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -50,7 +51,11 @@ def run_message(run: RunRecord, settings: AlertsSettings) -> AlertMessage:
 
 
 def webhook_body(service: str, message: AlertMessage) -> dict[str, Any]:
-    return discord_body(message) if service == "discord" else slack_body(message)
+    """The JSON the service's webhook takes. Raises ValueError for a service without a format in BODIES."""
+    body = BODIES.get(service)
+    if body is None:
+        raise ValueError(f"No alert format for the service {service!r}; there is one for {', '.join(BODIES)}")
+    return body(message)
 
 
 def discord_body(message: AlertMessage) -> dict[str, Any]:
@@ -75,6 +80,10 @@ def slack_body(message: AlertMessage) -> dict[str, Any]:
     if message.link:
         lines.append(message.link)
     return {"text": "\n".join(lines), "unfurl_links": False, "unfurl_media": False}
+
+
+# Service, as AlertsSettings.webhooks names it → its format.
+BODIES: dict[str, Callable[[AlertMessage], dict[str, Any]]] = {"discord": discord_body, "slack": slack_body}
 
 
 def clean(text: str, limit: int, *, lines: bool = False) -> str:

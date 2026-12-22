@@ -71,6 +71,52 @@ def test_run_here_runs_the_run_in_this_process(tmp_path: Path) -> None:
     assert record.worker_id.startswith("console-")
 
 
+def scoped_config_dir(tmp_path: Path) -> Path:
+    """A config folder with the scope alpha, whose file names the app alpha-app."""
+    folder = make_config_dir(tmp_path)
+    (folder / "scopes").mkdir()
+    (folder / "scopes" / "alpha.json").write_text('{"app": {"name": "alpha-app"}}', encoding="utf-8")
+    return folder
+
+
+@pytest.mark.parametrize(
+    ("options", "name"),
+    [
+        ({"environ": {}}, "alpha-app"),
+        ({"environ": {}, "overrides": {"app.name": "overridden"}}, "overridden"),
+        ({"environ": {"APP__APP__NAME": "from-variable"}}, "from-variable"),
+    ],
+    ids=["scope_file", "overrides", "environ"],
+)
+def test_run_here_scoped_run_keeps_the_app_s_overrides_and_variables(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, options: dict[str, Any], name: str
+) -> None:
+    # Arrange: a variable of this process, which an app given its own environ must not see
+    monkeypatch.setenv("APP__APP__NAME", "from-this-process")
+    folder = scoped_config_dir(tmp_path)
+    app = tasks.open_app(config_dir=folder, configure_logs=False, registry=build_registry(), **options)
+    run = app.queue.submit("per-scope", scope="alpha", ctx=CTX)
+
+    # Act
+    tasks.run_here(app, run.run_id)
+
+    # Assert
+    assert app.queue.get(run.run_id).result == name
+
+
+def test_open_app_secrets_in_variables_are_not_in_the_engine_s_repr(tmp_path: Path) -> None:
+    # Act
+    app = tasks.open_app(
+        config_dir=make_config_dir(tmp_path),
+        environ={"SOME_PASSWORD": "made-up-secret"},
+        configure_logs=False,
+    )
+
+    # Assert
+    assert "made-up-secret" not in repr(app)
+    assert "load_scope" not in repr(app)
+
+
 def test_run_here_slots_busy_leaves_the_run_queued(tmp_path: Path) -> None:
     # Arrange
     app = make_app(tmp_path)
@@ -176,6 +222,22 @@ def test_run_claimed_executes_with_the_run_s_own_log_files(tmp_path: Path) -> No
     assert (code, app.queue.get(run.run_id).status) == (EXIT_OK, RunStatus.SUCCEEDED)
     assert (app.config.paths.logs_dir / f"{run.run_id}.log").stat().st_size > 0
     assert not (app.config.paths.logs_dir / "app.log").exists()
+
+
+def test_run_claimed_scoped_run_keeps_the_given_variables(tmp_path: Path) -> None:
+    # Arrange
+    folder = scoped_config_dir(tmp_path)
+    environ = {"APP_CONFIG_DIR": str(folder), "APP__APP__NAME": "from-variable"}
+    app = tasks.open_app(environ=environ, configure_logs=False, registry=build_registry())
+    run = app.queue.submit("per-scope", scope="alpha", ctx=CTX)
+    app.engine.store.claim(run.run_id, worker_id="w", host="h")
+
+    # Act
+    tasks.run_claimed(run.run_id, environ=environ, registry=build_registry())
+    shutdown_logging()
+
+    # Assert
+    assert app.queue.get(run.run_id).result == "from-variable"
 
 
 def test_backup_database_to_a_file_or_a_folder(tmp_path: Path) -> None:

@@ -8,6 +8,18 @@ from fastapi import FastAPI, Request
 
 from helpers.app import clear_app_environment, make_config_dir
 from project_action_hub import main, tasks
+from project_action_hub.core.exceptions import (
+    AppError,
+    ConfigError,
+    InvalidRunStateError,
+    OutputNotFoundError,
+    RepoCatalogError,
+    RepoNotFoundError,
+    RunNotFoundError,
+    ScheduleNotFoundError,
+    UnknownTaskError,
+)
+from project_action_hub.core.tasking import InvalidRequestError
 from project_action_hub.interfaces import console, http, server_cli
 
 
@@ -92,6 +104,25 @@ def test_server_main_errors_return_non_zero(
 )
 def test_is_loopback(host: str, loopback: bool) -> None:
     assert http.is_loopback(host) is loopback
+
+
+@pytest.mark.parametrize(
+    ("error", "status"),
+    [
+        (UnknownTaskError, 404),
+        (RunNotFoundError, 404),
+        (RepoNotFoundError, 404),
+        (OutputNotFoundError, 404),
+        (ScheduleNotFoundError, 404),
+        (InvalidRunStateError, 409),
+        (InvalidRequestError, 422),
+        (ConfigError, 422),
+        (RepoCatalogError, 503),
+        (AppError, 400),
+    ],
+)
+def test_error_status(error: type[AppError], status: int) -> None:
+    assert http.error_status(error("wrong")) == status
 
 
 def test_request_log_outside_the_middleware_starts_a_new_context() -> None:

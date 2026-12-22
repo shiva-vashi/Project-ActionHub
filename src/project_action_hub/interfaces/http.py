@@ -1,4 +1,5 @@
-"""What the API and the web UI share: request tracking, the Host check, plain-text answers, and starting the server.
+"""What the API and the web UI share: request tracking, the Host check, an error's status, plain-text answers,
+and starting the server.
 
 Every request gets a LogContext: the caller's X-Tracking-ID (or X-Request-ID) when it's valid, else a new ID. The
 response carries it back in X-Tracking-ID, and one http.request event logs the method, path, status and duration.
@@ -9,17 +10,39 @@ import time
 from collections.abc import Awaitable, Callable, Iterator
 
 import uvicorn
-from fastapi import FastAPI, Request, Response
+from fastapi import FastAPI, Request, Response, status
 from fastapi.responses import StreamingResponse
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from project_action_hub.core.config import ServerSettings
-from project_action_hub.core.exceptions import ConfigError
+from project_action_hub.core.exceptions import (
+    AppError,
+    ConfigError,
+    InvalidRunStateError,
+    OutputNotFoundError,
+    RepoCatalogError,
+    RepoNotFoundError,
+    RunNotFoundError,
+    ScheduleNotFoundError,
+    UnknownTaskError,
+)
 from project_action_hub.core.logging import Category, LogContext, Outcome
+from project_action_hub.core.tasking import InvalidRequestError
 
 TRACKING_HEADER = "X-Tracking-ID"
 INCOMING_HEADERS = ("x-tracking-id", "x-request-id")
 SERVER_ERROR = 500
+ERROR_STATUS: dict[type[AppError], int] = {
+    UnknownTaskError: status.HTTP_404_NOT_FOUND,
+    RunNotFoundError: status.HTTP_404_NOT_FOUND,
+    RepoNotFoundError: status.HTTP_404_NOT_FOUND,
+    OutputNotFoundError: status.HTTP_404_NOT_FOUND,
+    ScheduleNotFoundError: status.HTTP_404_NOT_FOUND,
+    RepoCatalogError: status.HTTP_503_SERVICE_UNAVAILABLE,
+    InvalidRunStateError: status.HTTP_409_CONFLICT,
+    InvalidRequestError: status.HTTP_422_UNPROCESSABLE_CONTENT,
+    ConfigError: status.HTTP_422_UNPROCESSABLE_CONTENT,
+}
 
 
 def add_common_middleware(app: FastAPI, server: ServerSettings, *, operation: str) -> None:
@@ -53,6 +76,11 @@ def add_common_middleware(app: FastAPI, server: ServerSettings, *, operation: st
 def request_log(request: Request) -> LogContext:
     log = getattr(request.state, "log", None)
     return log if isinstance(log, LogContext) else LogContext.start()
+
+
+def error_status(exc: AppError) -> int:
+    """The status an error the app raised on purpose is answered with: 400 unless ERROR_STATUS has its type."""
+    return next((code for kind, code in ERROR_STATUS.items() if isinstance(exc, kind)), status.HTTP_400_BAD_REQUEST)
 
 
 def plain_text(chunks: Iterator[str]) -> StreamingResponse:

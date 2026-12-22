@@ -58,7 +58,11 @@ class RunProcess(Protocol):
 
 class Launcher(Protocol):
     def launch(self, run: RunRecord) -> RunProcess:
-        """Start the process that executes a claimed run."""
+        """Start the process that executes a claimed run.
+
+        Raises OSError when the process couldn't start: the run fails with ErrorCode.DEPENDENCY. Any other Exception is
+        a bug in the launcher: the run fails with ErrorCode.UNKNOWN. Either way the run's slots are released, so no
+        process may be left running."""
 
 
 @dataclass(frozen=True)
@@ -242,13 +246,15 @@ class Dispatcher:
         log = self.log.child(run_id=run.run_id, task=run.task, tracking_id=run.tracking_id, scope=run.scope)
         try:
             process = self.launcher.launch(run)
-        except OSError as exc:
+        except Exception as exc:  # one run that can't start mustn't stop the worker
             release_all(slots)
+            expected = isinstance(exc, OSError)
+            reason = str(exc) if expected else f"{type(exc).__name__}: {exc}"
             self.engine.store.finish(
                 run.run_id,
                 RunStatus.FAILED,
-                error_code=ErrorCode.DEPENDENCY,
-                error_message=f"Couldn't start the run's process: {exc}",
+                error_code=ErrorCode.DEPENDENCY if expected else ErrorCode.UNKNOWN,
+                error_message=f"Couldn't start the run's process: {reason}",
             )
             log.error(f"{run.task}: couldn't start its process", "task.launch", exc=exc)
             return

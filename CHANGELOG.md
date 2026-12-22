@@ -134,6 +134,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   an older version put back in the queue after a timeout fails instead of starting again. A task declared safe is also
   retried after `failed` and `crashed`; `busy` is retried as before
   ([Task contract](docs/reference/task-contract.md#timeout-and-retry)).
+- The web UI answers a config error, such as an invalid scope name in the **Runs** page's form, with `422` instead of
+  `400`, as the API does ([Running the app](docs/operations/running.md#web-ui)).
 - A repository task's timeout counts from its command's start, not from before the wait for the repository's run lock,
   and the error of a run it stopped says which limit applied
   ([Task contract](docs/reference/task-contract.md#running-a-repository-task)).
@@ -182,6 +184,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   only the run's process died. The pids file now also holds each program's creation time, so a process that got a
   reused process ID is never killed. Restart running workers and the web UI after the upgrade
   ([Tasks](docs/operations/tasks.md#abandoned-runs-and-orphans)).
+- A run with a scope that runs in the caller's process keeps the `overrides` and `environ` given to `tasks.open_app()`.
+  Before, its scope's config was loaded without them, from the files and this process's own environment variables
+  ([Tasks](docs/operations/tasks.md#one-process-per-run)).
+- An unexpected error while starting a run's process no longer stops the worker and leaves the run `running`: the run
+  fails with error code `unknown`, its slots are freed and the worker carries on
+  ([Tasks](docs/operations/tasks.md#one-process-per-run)).
+- An alert service without a message format of its own is refused, instead of being sent Slack's format.
 - `Recent` on the **Runs** page lists the latest 25 finished runs, also when more runs than that are queued
   ([Running the app](docs/operations/running.md#finding-runs)).
 - The worker's housekeeping also removes the lock files of workers that are gone, once they are a day old

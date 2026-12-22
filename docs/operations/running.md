@@ -1,6 +1,6 @@
 ---
 title: Running the app
-last_updated: 2026-12-21
+last_updated: 2026-12-22
 ---
 
 # Running the app
@@ -158,6 +158,9 @@ uv run python -m project_action_hub worker
 
 The command shown adds `--env` and `--config-dir` when the web UI uses another environment than `dev` or another config
 folder than `./configs`, so the worker reads the same queue.
+
+An error page has the status the [API](#api) answers the same error with, such as `404` for an unknown run and `422` for
+bad input.
 
 A task's form has one field per input, required inputs first and marked `*`:
 

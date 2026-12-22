@@ -11,12 +11,14 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from pydantic import SecretStr
 
 from helpers.alerts import DISCORD_URL, SECRET, SLACK_SECRET, SLACK_URL, FakeSender, alerts_environ
 from helpers.clock import FakeClock
 from helpers.config import write_config_dir
 from helpers.engine import build_registry, claim, submit
-from project_action_hub.core.config import load_config
+from project_action_hub.core.config import AlertsSettings, load_config
+from project_action_hub.core.config.models import WebhookSettings
 from project_action_hub.core.logging import LogContext, configure_logging, shutdown_logging
 from project_action_hub.core.tasking import AlertOutbox, Dispatcher, Engine, RunRecord, RunStatus, open_engine
 from project_action_hub.core.tasking.alerts import MAX_TRIES, RETRY_SECONDS
@@ -158,6 +160,29 @@ def test_webhook_body_colour_tells_good_news_from_bad() -> None:
         webhook_body("discord", AlertMessage("t", good_news=good))["embeds"][0]["color"] for good in (True, False)
     }
     assert len(colours) == 2
+
+
+def test_webhook_body_every_service_of_the_settings_has_a_format() -> None:
+    # Arrange: turn on every webhook the settings have, so a service added there is covered too
+    enabled = WebhookSettings.model_construct(enabled=True, webhook_url=SecretStr("unused"))
+    webhooks: dict[str, Any] = {
+        name: enabled
+        for name, option in AlertsSettings.model_fields.items()
+        if isinstance(option.annotation, type) and issubclass(option.annotation, WebhookSettings)
+    }
+    services = AlertsSettings.model_construct(**webhooks).services
+
+    # Act
+    bodies = [webhook_body(service, AlertMessage("title")) for service in services]
+
+    # Assert
+    assert set(services) == set(webhooks) >= {"discord", "slack"}
+    assert all("title" in json.dumps(body) for body in bodies)
+
+
+def test_webhook_body_unknown_service_is_refused() -> None:
+    with pytest.raises(ValueError, match="No alert format for the service 'teams'; there is one for discord, slack"):
+        webhook_body("teams", AlertMessage("title"))
 
 
 # Sending

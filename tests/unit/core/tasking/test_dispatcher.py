@@ -1,6 +1,7 @@
 """Tests for the Dispatcher with a fake launcher: start order, slots, rate limit, timeouts, cancels, dead processes,
 orphans of stopped workers, and housekeeping."""
 
+import logging
 import os
 import sys
 import threading
@@ -40,16 +41,17 @@ class FakeProcess:
 @dataclass
 class FakeLauncher:
     """`execute`: run the attempt in this process at once; `hang`: never finish until terminated; `die`: exit 9
-    without recording anything; `error`: fail to start."""
+    without recording anything; `error`: raise `failure` instead of starting."""
 
     engine: Engine
     mode: str = "execute"
+    failure: Exception = field(default_factory=lambda: OSError("no such program"))
     launched: list[str] = field(default_factory=list)
     processes: dict[str, FakeProcess] = field(default_factory=dict)
 
     def launch(self, run: RunRecord) -> FakeProcess:
         if self.mode == "error":
-            raise OSError("no such program")
+            raise self.failure
         self.launched.append(run.run_id)
         process = FakeProcess()
         if self.mode == "execute":
@@ -308,6 +310,36 @@ def test_tick_launch_error_fails_the_run_and_frees_the_slot(tmp_path: Path) -> N
     record = engine.store.get(run.run_id)
     assert (record.status, record.error_code) == (RunStatus.FAILED, "dependency_missing")
     assert engine.locks.slots.free() == 1
+
+
+def test_tick_unexpected_launch_error_fails_the_run_and_the_worker_goes_on(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    # Arrange
+    clock = FakeClock()
+    engine = make_engine(tmp_path, clock=clock, max_concurrent=1)
+    broken = submit(engine, "echo", {"text": "a"})
+    launcher = FakeLauncher(engine, mode="error", failure=RuntimeError("broken launcher"))
+    worker = dispatcher(engine, launcher, clock)
+
+    # Act
+    with caplog.at_level(logging.ERROR):
+        worker.tick()
+    free = engine.locks.slots.free()
+    launcher.mode = "execute"
+    following = submit(engine, "echo", {"text": "b"})
+    worker.tick()
+
+    # Assert
+    record = engine.store.get(broken.run_id)
+    assert (record.status, record.error_code) == (RunStatus.FAILED, "unknown")
+    assert record.error_message == "Couldn't start the run's process: RuntimeError: broken launcher"
+    assert free == 1
+    errors = [event.getMessage() for event in caplog.records if event.levelno == logging.ERROR]
+    assert len(errors) == 1
+    assert "echo: couldn't start its process" in errors[0]
+    assert "RuntimeError" in errors[0]
+    assert engine.store.get(following.run_id).status is RunStatus.SUCCEEDED
 
 
 def test_tick_timeout_stops_the_process_and_retries_then_fails(tmp_path: Path) -> None:
