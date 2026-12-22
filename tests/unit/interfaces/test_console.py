@@ -6,10 +6,11 @@ from pathlib import Path
 
 import pytest
 
-from helpers.app import clear_app_environment, make_config_dir, write_output
+from helpers.app import clear_app_environment, dead_run, make_config_dir, running_worker, write_output
 from helpers.engine import build_registry
 from helpers.repos import manifest, onboard_tool_repo, repo_entry, write_contract_dir, write_repo
 from project_action_hub import tasks
+from project_action_hub.core.logging import LogContext
 from project_action_hub.core.tasking import EXIT_BUSY, EXIT_CANCELLED, EXIT_FAILED, EXIT_OK, RunRecord, RunStatus
 from project_action_hub.interfaces import console
 from project_action_hub.interfaces.console.cli import command_line, exit_code_of, parse_params
@@ -605,3 +606,36 @@ def test_output_that_doesnt_exist_fails_with_one_line(config_dir: Path, capsys: 
         f"Error: Run {waiting} has no stdout file",
         f"Error: Run {other} isn't a repository task run, so it has no output files",
     ]
+
+
+def test_queue_says_whether_a_worker_is_running(config_dir: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    # Arrange
+    app = tasks.open_app(config_dir=config_dir, configure_logs=False)
+
+    # Act
+    cli(config_dir, "queue")
+    without = capsys.readouterr().out
+    with running_worker(app):
+        cli(config_dir, "queue")
+    with_one = capsys.readouterr().out
+
+    # Assert
+    assert f"No worker is running, so queued runs don't start. Start one with: {tasks.worker_command(app)}" in without
+    assert "Workers running: 1" in with_one
+    assert runs_json(config_dir, capsys, "queue") == []  # the JSON is still only the runs
+
+
+@pytest.mark.parametrize("command", ["runs", "show"])
+def test_dead_run_is_printed_as_abandoned(config_dir: Path, capsys: pytest.CaptureFixture[str], command: str) -> None:
+    # Arrange
+    app = tasks.open_app(config_dir=config_dir, configure_logs=False)
+    run_id = dead_run(app, app.queue.submit("greet", ctx=LogContext.start()))
+
+    # Act
+    cli(config_dir, command, *([run_id] if command == "show" else []))
+
+    # Assert
+    out = capsys.readouterr().out
+    assert run_id in out
+    assert "FAILED" in out
+    assert "[abandoned]" in out

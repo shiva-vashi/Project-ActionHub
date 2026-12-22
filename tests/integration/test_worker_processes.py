@@ -2,6 +2,8 @@
 processes, a run process that dies is recorded and frees its slot, and a program a killed run process recorded can
 still be killed."""
 
+import os
+import signal
 import subprocess
 import sys
 import time
@@ -14,7 +16,15 @@ from helpers.engine import build_registry
 from project_action_hub.core.config import load_config
 from project_action_hub.core.logging import LogContext
 from project_action_hub.core.processes import kill_recorded
-from project_action_hub.core.tasking import Dispatcher, Engine, RunStatus, SubprocessLauncher, TaskQueue, open_engine
+from project_action_hub.core.tasking import (
+    Dispatcher,
+    Engine,
+    RunStatus,
+    SubprocessLauncher,
+    TaskQueue,
+    open_engine,
+    reconcile_orphans,
+)
 from project_action_hub.core.tasking.locks import is_locked
 
 pytestmark = pytest.mark.integration
@@ -140,3 +150,44 @@ def test_worker_records_a_crashed_run_process_and_frees_its_slot(tmp_path: Path)
     record = engine.store.get(crashed.run_id)
     assert (record.status, record.error_code, record.exit_code) == (RunStatus.FAILED, "abandoned", 7)
     assert engine.store.get(after.run_id).status is RunStatus.SUCCEEDED
+
+
+def test_run_of_a_killed_worker_is_abandoned_once_its_process_is_gone_too(tmp_path: Path) -> None:
+    # Arrange: a real worker process runs a long task in its own process
+    engine, folder = real_engine(tmp_path, max_concurrent=1, poll_seconds=0.05)
+    ctx = LogContext.start("trk-killed")
+    run = TaskQueue(engine).submit("wait", {"seconds": 60}, ctx=ctx)
+    script = (
+        "import sys, threading; sys.path.insert(0, sys.argv[1]); from pathlib import Path; "
+        "from helpers.engine import build_registry; from project_action_hub.core.config import load_config; "
+        "from project_action_hub.core.logging import LogContext; "
+        "from project_action_hub.core.tasking import Dispatcher, SubprocessLauncher, open_engine; "
+        "engine = open_engine(load_config(config_dir=Path(sys.argv[3]), environ={}), build_registry()); "
+        "launcher = SubprocessLauncher([sys.executable, sys.argv[2], sys.argv[3]]); "
+        "Dispatcher(engine, launcher, LogContext.start()).run_forever(threading.Event())"
+    )
+    tests_dir = RUN_CHILD.parents[1]
+    worker = subprocess.Popen([sys.executable, "-c", script, str(tests_dir), str(RUN_CHILD), str(folder)])  # noqa: S603
+    pid = None
+    try:
+        wait_for(lambda: engine.store.get(run.run_id).pid is not None)
+        pid = engine.store.get(run.run_id).pid
+        workers_before = engine.locks.live_workers()
+
+        # Act: the worker is killed, then the run's process
+        worker.kill()
+        worker.wait(TIMEOUT)
+        wait_for(lambda: engine.locks.live_workers() == 0)
+        reconcile_orphans(engine, ctx, starting_seconds=30)
+        while_process_lives = engine.store.get(run.run_id).status
+        assert pid is not None
+        os.kill(pid, signal.SIGTERM)
+        wait_for(lambda: not is_locked(engine.locks.run_lock_path(run.run_id)))
+        reconcile_orphans(engine, ctx, starting_seconds=30)
+    finally:
+        worker.kill()
+
+    # Assert
+    record = engine.store.get(run.run_id)
+    assert (workers_before, while_process_lives) == (1, RunStatus.RUNNING)
+    assert (record.status, record.error_code) == (RunStatus.FAILED, "abandoned")

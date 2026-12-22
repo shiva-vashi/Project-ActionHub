@@ -14,7 +14,7 @@ from helpers.clock import FakeClock
 from helpers.engine import claim, make_engine, submit
 from project_action_hub.core.logging import LogContext
 from project_action_hub.core.tasking import Dispatcher, Engine, RunRecord, RunStatus, SubprocessLauncher, execute_run
-from project_action_hub.core.tasking.dispatcher import remove_older
+from project_action_hub.core.tasking.dispatcher import reconcile_orphans, remove_older
 from project_action_hub.core.tasking.locks import FileLock
 
 
@@ -565,3 +565,123 @@ def test_subprocess_launcher_appends_the_run_id(tmp_path: Path) -> None:
 @pytest.fixture(autouse=True)
 def _no_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("APP_ENV", raising=False)
+
+
+def test_start_waits_out_a_process_looking_at_its_lock(tmp_path: Path) -> None:
+    # Arrange: something holds the worker's lock for a moment, as counting the workers does
+    engine = make_engine(tmp_path)
+    looking = FileLock(engine.locks.worker_lock_path("w-test"))
+    looking.try_acquire()
+    threading.Timer(0.1, looking.release).start()
+    worker = dispatcher(engine, FakeLauncher(engine), FakeClock())
+
+    # Act
+    worker.start()
+
+    # Assert
+    assert engine.locks.live_workers() == 1
+    worker.stop()
+    assert engine.locks.live_workers() == 0
+
+
+def test_start_refuses_a_worker_id_in_use(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Arrange
+    monkeypatch.setattr("project_action_hub.core.tasking.dispatcher.WORKER_LOCK_WAIT_SECONDS", 0.05)
+    engine = make_engine(tmp_path)
+    first, second = (dispatcher(engine, FakeLauncher(engine), FakeClock()) for _ in range(2))
+    first.start()
+
+    # Act / Assert
+    with pytest.raises(RuntimeError, match="already running"):
+        second.start()
+    first.stop()
+
+
+def test_housekeeping_removes_only_old_unheld_worker_lock_files(tmp_path: Path) -> None:
+    # Arrange: a long-running worker, a worker gone for days, and one that has made its file but not locked it yet
+    clock = FakeClock()
+    engine = make_engine(tmp_path, clock=clock)
+    running = FileLock(engine.locks.worker_lock_path("w-running"))
+    running.try_acquire()
+    gone, starting = engine.locks.worker_lock_path("w-gone"), engine.locks.worker_lock_path("w-starting")
+    gone.touch()
+    starting.touch()
+    now = clock.current.timestamp()
+    for path, age in ((running.path, 3 * 86400), (gone, 3 * 86400), (starting, 0)):
+        os.utime(path, (now - age, now - age))
+
+    # Act
+    dispatcher(engine, FakeLauncher(engine), clock).tick()
+
+    # Assert
+    assert (running.path.exists(), gone.exists(), starting.exists()) == (True, False, True)
+    running.release()
+
+
+@pytest.mark.parametrize(
+    ("age", "pid", "status"),
+    [
+        (29, None, RunStatus.RUNNING),
+        (30, None, RunStatus.FAILED),
+        (0, 4242, RunStatus.FAILED),
+    ],
+    ids=["process_may_be_starting", "never_started", "process_started_and_died"],
+)
+def test_reconcile_orphans_gives_a_starting_process_time(
+    tmp_path: Path, age: int, pid: int | None, status: RunStatus
+) -> None:
+    # Arrange
+    clock = FakeClock()
+    engine = make_engine(tmp_path, clock=clock)
+    run = claim(engine, submit(engine, "echo", {"text": "a"}), worker_id="w-dead")
+    if pid is not None:
+        engine.store.set_pid(run.run_id, pid)
+    clock.advance(age)
+
+    # Act
+    live = reconcile_orphans(engine, LogContext.start(), starting_seconds=30)
+
+    # Assert
+    assert engine.store.get(run.run_id).status is status
+    assert len(live) == (status is RunStatus.RUNNING)
+
+
+def test_reconcile_orphans_at_once_records_a_dead_run_once(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    # Arrange
+    engine = make_engine(tmp_path)
+    run = claim(engine, submit(engine, "echo", {"text": "a"}), worker_id="w-dead")
+    start = threading.Barrier(4)
+
+    def reconcile() -> None:
+        start.wait()
+        reconcile_orphans(engine, LogContext.start())
+
+    threads = [threading.Thread(target=reconcile) for _ in range(4)]
+
+    # Act
+    with caplog.at_level("ERROR"):
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+
+    # Assert
+    assert engine.store.get(run.run_id).error_code == "abandoned"
+    assert len([r for r in caplog.records if "abandoned by stopped worker" in r.getMessage()]) == 1
+
+
+def test_reconcile_orphans_leaves_an_attempt_claimed_meanwhile(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Arrange: after the runs were read, the dead worker's run was queued again and claimed by another worker
+    engine = make_engine(tmp_path)
+    run = claim(engine, submit(engine, "echo", {"text": "a"}), worker_id="w-dead")
+    stale = engine.store.running()
+    engine.store.requeue(run.run_id, delay_seconds=0, error_code="timeout", error_message="slow")
+    claim(engine, run, worker_id="w-new")
+    monkeypatch.setattr(engine.store, "running", lambda: stale)
+
+    # Act
+    reconcile_orphans(engine, LogContext.start())
+
+    # Assert
+    record = engine.store.get(run.run_id)
+    assert (record.status, record.worker_id, record.attempt) == (RunStatus.RUNNING, "w-new", 2)

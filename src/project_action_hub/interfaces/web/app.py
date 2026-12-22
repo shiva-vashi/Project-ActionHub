@@ -8,6 +8,9 @@ run with its steps, a repository task's live progress and output, a cancel butto
     /runs/<run_id>                   one run; /runs/<run_id>/progress is its progress and output, which the page polls
     /runs/<run_id>/output/<stream>   all of a repository task's stdout or stderr, as plain text
 
+The pages that show runs first record any whose worker and process are both gone as abandoned: a GET writes at most
+that, once per run.
+
 Forms post back to the same origin only: a POST whose Origin (or Referer) isn't one of server.allowed_hosts is
 refused, so another site can't make the browser queue or cancel runs.
 """
@@ -59,7 +62,8 @@ ERROR_STATUS: dict[type[AppError], int] = {
 
 @dataclass(frozen=True)
 class Pages:
-    """Renders the UI's pages: every one gets the app's name, the request's tracking ID and the sidebar."""
+    """Renders the UI's pages: every one gets the app's name, the request's tracking ID and the sidebar, which
+    shows whether a worker is running."""
 
     app: tasks.App
     templates: Jinja2Templates
@@ -75,10 +79,15 @@ class Pages:
             "tracking_id": request_log(request).tracking_id,
             "sidebar_repos": sidebar,
             "catalog_error": catalog_error,
+            **self.workers(),
             "section": "runs" if name in ("runs.html", "run.html") else "repos",
             **values,
         }
         return self.templates.TemplateResponse(request, name, context, status_code=code)
+
+    def workers(self) -> dict[str, Any]:
+        """What _worker.html and _no_worker.html show."""
+        return {"workers": tasks.worker_count(self.app), "worker_command": tasks.worker_command(self.app)}
 
     def task_form(  # noqa: PLR0913 - everything the form shows
         self,
@@ -129,6 +138,7 @@ def create_app(app: tasks.App) -> FastAPI:
 
     @web.get("/runs", response_class=HTMLResponse)
     def runs_page(request: Request) -> HTMLResponse:
+        tasks.record_dead_runs(app, request_log(request))
         return page(
             request,
             "runs.html",
@@ -142,6 +152,7 @@ def create_app(app: tasks.App) -> FastAPI:
 
     @web.get("/runs/{run_id}", response_class=HTMLResponse)
     def run_page(request: Request, run_id: str) -> HTMLResponse:
+        tasks.record_dead_runs(app, request_log(request))
         record = app.queue.get(run_id)
         return page(
             request,
@@ -156,10 +167,11 @@ def create_app(app: tasks.App) -> FastAPI:
 
     @web.get("/runs/{run_id}/progress", response_class=HTMLResponse)
     def progress_panel(request: Request, run_id: str) -> HTMLResponse:
+        tasks.record_dead_runs(app, request_log(request))
         record = app.queue.get(run_id)
         progress = tasks.repo_progress(app, run_id, log_limit=PROGRESS_LOG_LINES)
-        values = {"run": record, "progress": progress, "output": output_tails(app, record)}
-        return templates.TemplateResponse(request, "_progress.html", values)
+        values = {"run": record, "progress": progress, "output": output_tails(app, record), **pages.workers()}
+        return templates.TemplateResponse(request, "_poll.html", values)
 
     @web.get("/runs/{run_id}/output/{stream}", response_class=StreamingResponse)
     def output_file(run_id: str, stream: tasks.OutputStream) -> StreamingResponse:

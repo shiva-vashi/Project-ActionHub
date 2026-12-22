@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from helpers.app import make_app, make_config_dir, write_output
+from helpers.app import dead_run, make_app, make_config_dir, running_worker, write_output
 from helpers.engine import build_registry
 from helpers.repos import onboard_tool_repo, repo_entry, write_contract_dir, write_repo
 from project_action_hub import tasks
@@ -336,3 +336,85 @@ def test_repo_output_file_that_cant_be_opened_isnt_found(tmp_path: Path) -> None
     # Act / Assert
     with pytest.raises(OutputNotFoundError, match="stdout file can't be read"):
         tasks.repo_output_tail(app, run, tasks.OutputStream.STDOUT)
+
+
+def test_worker_count_ignores_console_runs(tmp_path: Path) -> None:
+    # Arrange
+    app = make_app(tmp_path)
+
+    # Act
+    with running_worker(app, "console-pc-1"):
+        console_only = tasks.worker_count(app)
+        with running_worker(app):
+            with_worker = tasks.worker_count(app)
+
+    # Assert
+    assert (console_only, with_worker, tasks.worker_count(app)) == (0, 1, 0)
+
+
+def test_worker_command_names_the_config_only_when_it_isnt_the_default(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Arrange
+    folder = make_config_dir(tmp_path / "my hub")
+    plain = tasks.open_app(config_dir=folder, environ={}, configure_logs=False)
+    prod = tasks.open_app(config_dir=folder, environment="prod", environ={}, configure_logs=False)
+
+    # Act
+    elsewhere = tasks.worker_command(plain)
+    monkeypatch.chdir(tmp_path / "my hub")
+
+    # Assert
+    assert elsewhere == f'uv run python -m project_action_hub --config-dir "{folder}" worker'
+    assert tasks.worker_command(plain) == "uv run python -m project_action_hub worker"
+    assert tasks.worker_command(prod) == "uv run python -m project_action_hub --env prod worker"
+
+
+def test_record_dead_runs_abandons_only_runs_whose_worker_is_gone(tmp_path: Path) -> None:
+    # Arrange
+    app = make_app(tmp_path)
+    dead = dead_run(app, app.queue.submit("greet", ctx=CTX))
+    alive = app.queue.submit("greet", ctx=CTX).run_id
+    app.engine.store.claim(alive, worker_id="w-live", host="h")
+
+    # Act
+    with running_worker(app):
+        tasks.record_dead_runs(app, CTX)
+        first = app.queue.get(dead)
+        tasks.record_dead_runs(app, CTX)
+
+    # Assert
+    assert (first.status, first.error_code) == (RunStatus.FAILED, "abandoned")
+    assert app.queue.get(dead) == first
+    assert app.queue.get(alive).status is RunStatus.RUNNING
+
+
+def test_record_dead_runs_busy_database_is_logged_not_raised(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    # Arrange
+    app = make_app(tmp_path)
+
+    def locked(*_: object, **__: object) -> None:
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(tasks, "reconcile_orphans", locked)
+
+    # Act
+    with caplog.at_level("WARNING"):
+        tasks.record_dead_runs(app, CTX)
+
+    # Assert
+    assert "database is locked" in caplog.text
+
+
+def test_wait_for_returns_when_the_run_died_with_its_worker(tmp_path: Path) -> None:
+    # Arrange
+    app = make_app(tmp_path)
+    run_id = dead_run(app, app.queue.submit("greet", ctx=CTX))
+
+    # Act
+    record = tasks.wait_for(app, run_id, timeout=5)
+
+    # Assert
+    assert (record.status, record.error_code) == (RunStatus.FAILED, "abandoned")

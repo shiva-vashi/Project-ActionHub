@@ -103,6 +103,14 @@ def _options(ctx: typer.Context) -> Options:
     return ctx.obj
 
 
+def _open_for_reading(ctx: typer.Context) -> tasks.App:
+    """The app for a command that shows runs: any that died with its worker is recorded as abandoned first."""
+    opts = _options(ctx)
+    app = opts.open()
+    tasks.record_dead_runs(app, opts.log())
+    return app
+
+
 # Tasks and runs
 
 
@@ -285,15 +293,22 @@ def runs(
     as_json: Annotated[bool, typer.Option("--json", help="Print JSON")] = False,
 ) -> None:
     """List recent runs."""
-    app = _options(ctx).open()
+    app = _open_for_reading(ctx)
     _print_runs(app.queue.history(status=status, task=task, limit=limit), as_json=as_json)
 
 
 @cli.command("queue")
 def queue(ctx: typer.Context, as_json: Annotated[bool, typer.Option("--json", help="Print JSON")] = False) -> None:
-    """List running runs, then queued runs in the order they will start."""
-    app = _options(ctx).open()
+    """List running runs, then queued runs in the order they will start, and whether a worker is running."""
+    app = _open_for_reading(ctx)
     _print_runs([*app.queue.running(), *app.queue.queued()], as_json=as_json)
+    if not as_json:
+        workers = tasks.worker_count(app)
+        typer.echo(
+            f"Workers running: {workers}"
+            if workers
+            else f"No worker is running, so queued runs don't start. Start one with: {tasks.worker_command(app)}"
+        )
 
 
 @cli.command("show")
@@ -303,7 +318,7 @@ def show(
     as_json: Annotated[bool, typer.Option("--json", help="Print JSON")] = False,
 ) -> None:
     """Show one run and its steps, and for a repository task, how far it got."""
-    app = _options(ctx).open()
+    app = _open_for_reading(ctx)
     record = app.queue.get(run_id)
     steps = app.queue.steps(run_id)
     progress = tasks.repo_progress(app, run_id)

@@ -48,9 +48,12 @@ happens asynchronously, within milliseconds of the process ending.
 |---|---|---|
 | `slots/slot-<n>.lock` | the worker, for each child it runs | how many slots are free |
 | `runs/<run_id>.lock` | the run's own process | whether a running run is still alive |
-| `workers/<worker_id>.lock` | a worker while it lives | whether its running runs are orphans |
+| `workers/<worker_id>.lock` | a worker while it lives; a console `--now` run too, with an ID starting `console-` | whether its running runs are orphans, and how many workers are running (without the `console-` ones) |
 | `migrate.lock` | whoever applies schema migrations | that only one process migrates at a time |
 | `repos/<repo>.lock` | a repository task run of an `exclusive` task | that one exclusive task of the repository runs at a time |
+
+Looking at a lock takes it for a moment, shared, so any number of processes can look at once. A process taking a worker
+or run lock at that moment is refused, so it tries again for up to 5 seconds.
 
 Next to its run lock, a run's process keeps `runs/<run_id>.pids`: the process ID of each program it's running, such
 as a repository's command, while that program runs. It isn't a lock. The worker reads it when it stops the run by
@@ -101,10 +104,13 @@ keep running.
 
 - A child that exits without recording a result (killed, `os._exit`, a crash in the interpreter) is recorded
   `failed` with error code `abandoned`.
-- When a worker dies, its running runs are **orphans**. The next worker checks each one: if the run's process is
-  still alive (its run lock is held) the run keeps its slot and its lock key until it ends; if not, it is recorded
-  `abandoned`. A `--now` run checks for orphans before it starts too, so a dead run doesn't keep its lock key when no
-  worker is running.
+- When a worker dies, its running runs are **orphans**. If the run's process is still alive (its run lock is held) the
+  run keeps its slot and its lock key until it ends; if not, it is recorded `abandoned`, which frees its lock key.
+- No worker is needed for that. Every worker checks at each poll, a `--now` run checks before it starts, and the web UI,
+  the API and the console check whenever they read runs. Any number of them may check at once: only one records the
+  run's end.
+- A read gives a run 30 seconds from being claimed for its process to start before it takes the process for gone.
+- Recording a run abandoned doesn't stop a repository's command that outlived the run's process.
 
 ## Housekeeping
 
@@ -112,7 +118,7 @@ Every hour the worker removes:
 
 - finished runs (and their steps) older than `tasks.history_keep_days`;
 - run log files older than `logging.retention_days`;
-- run lock files untouched for a day and not held;
+- run and worker lock files untouched for a day and not held: a starting worker's file is new, so it's never removed;
 - pids files whose run lock isn't held: their run's process is gone.
 
 ## Tables

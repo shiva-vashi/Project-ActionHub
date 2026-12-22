@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from helpers.app import make_app, write_output
+from helpers.app import dead_run, make_app, running_worker, write_output
 from helpers.repos import manifest, onboard_tool_repo, repo_entry, write_contract_dir, write_repo, write_tool_repo
 from project_action_hub import tasks
 from project_action_hub.core.exceptions import ConfigError
@@ -584,3 +584,109 @@ def test_output_file_only_answers_for_stored_runs_and_fixed_names(tmp_path: Path
 
     # Assert
     assert response.status_code == status
+
+
+# Whether a worker is running, and runs that died with theirs
+
+NO_WORKER_NOTE = "queued runs don't start"
+
+
+@pytest.mark.parametrize("path", ["/", "/runs", "/repos/Tool-Repo", "/repos/Tool-Repo/tasks/make", "/repos/none"])
+def test_sidebar_of_every_page_says_whether_a_worker_is_running(tmp_path: Path, path: str) -> None:
+    # Arrange
+    http, app = repo_client(tmp_path)
+
+    # Act
+    without = http.get(path).text
+    with running_worker(app):
+        with_one = http.get(path).text
+        with running_worker(app, "w-2"):
+            with_two = http.get(path).text
+
+    # Assert
+    assert "No worker running" in without
+    assert "1 worker running" in with_one
+    assert "2 workers running" in with_two
+
+
+def test_runs_page_without_a_worker_says_how_to_start_one(tmp_path: Path) -> None:
+    # Arrange
+    http, app = client(tmp_path)
+
+    # Act
+    without = http.get("/runs").text
+    with running_worker(app):
+        with_one = http.get("/runs").text
+
+    # Assert
+    assert NO_WORKER_NOTE in without
+    assert f"<code>{tasks.worker_command(app)}</code>" in html.unescape(without)
+    assert NO_WORKER_NOTE not in with_one
+
+
+@pytest.mark.parametrize("repo_task", [True, False])
+def test_queued_run_page_without_a_worker_says_so_once(tmp_path: Path, repo_task: bool) -> None:
+    # Arrange
+    http, app = repo_client(tmp_path)
+    run_id = repo_run(app) if repo_task else app.queue.submit("greet", ctx=LogContext.start()).run_id
+
+    # Act
+    without = http.get(f"/runs/{run_id}").text
+    with running_worker(app):
+        with_one = http.get(f"/runs/{run_id}").text
+    app.queue.cancel(run_id, ctx=LogContext.start())
+    finished = http.get(f"/runs/{run_id}").text
+
+    # Assert
+    assert [text.count(NO_WORKER_NOTE) for text in (without, with_one, finished)] == [1, 0, 0]
+
+
+def test_progress_polling_updates_the_note_and_the_sidebar_line(tmp_path: Path) -> None:
+    # Arrange
+    http, app = repo_client(tmp_path)
+    url = f"/runs/{repo_run(app)}/progress"
+
+    # Act
+    without = http.get(url).text
+    with running_worker(app):
+        with_one = http.get(url).text
+
+    # Assert: the sidebar's line carries the data-part the page's script replaces it by
+    assert NO_WORKER_NOTE in without
+    assert NO_WORKER_NOTE not in with_one
+    assert 'data-part="worker"' in with_one
+    assert "1 worker running" in with_one
+
+
+def test_progress_polling_reaches_the_end_of_a_dead_run(tmp_path: Path) -> None:
+    # Arrange
+    http, app = repo_client(tmp_path)
+    run_id = repo_run(app)
+    app.engine.store.claim(run_id, worker_id="w-dead", host="h")
+    app.engine.store.set_pid(run_id, 4242)
+    app.engine.store.step_started(run_id, 1, "run")
+
+    # Act: the worker is alive, then gone
+    with running_worker(app, "w-dead"):
+        alive = http.get(f"/runs/{run_id}/progress").text
+    dead = http.get(f"/runs/{run_id}/progress").text
+    page = http.get(f"/runs/{run_id}").text
+
+    # Assert
+    assert 'data-status="running" data-finished="false"' in alive
+    assert 'data-status="failed" data-finished="true"' in dead
+    assert "[abandoned]" in page
+    assert "not finished" in page  # the step it was in
+
+
+def test_runs_page_lists_a_dead_run_as_failed(tmp_path: Path) -> None:
+    # Arrange
+    http, app = client(tmp_path)
+    run_id = dead_run(app, app.queue.submit("greet", ctx=LogContext.start()))
+
+    # Act
+    text = http.get("/runs").text
+
+    # Assert
+    assert text.index("<h2>Recent</h2>") < text.index(run_id)
+    assert "[abandoned]" in text

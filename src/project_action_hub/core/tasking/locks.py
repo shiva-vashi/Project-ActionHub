@@ -5,6 +5,10 @@ crash or a kill never leaves a stale lock behind and nothing has to check proces
     <metadata_dir>/locks/runs/<run_id>.lock     held by the process executing the run: tells a live run from a dead one
     <metadata_dir>/locks/workers/<id>.lock      held by a worker while it lives: tells whether its runs are orphans
     <metadata_dir>/locks/migrate.lock           held while schema migrations are applied
+
+is_locked() looks at a lock by taking it for a moment, shared: any number of processes can look at once without seeing
+each other, but whoever takes the lock at that moment is refused. So take a lock others look at with acquire(), which
+tries again, not with a single try_acquire().
 """
 
 import os
@@ -15,12 +19,28 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
+WORKER_LOCK_WAIT_SECONDS = 5.0
+CONSOLE_WORKER_PREFIX = "console-"  # worker IDs of console `--now` runs: they hold a worker lock but start no other run
+
 if sys.platform == "win32":  # pragma: no cover - platform branch
+    import ctypes
     import msvcrt
+    from ctypes import wintypes
+
+    LOCKFILE_FAIL_IMMEDIATELY = 1
+    OVERLAPPED_BYTES = 32  # an OVERLAPPED structure; all zero: the lock starts at the file's first byte
+    _lock_file_ex = ctypes.WinDLL("kernel32", use_last_error=True).LockFileEx
+    _lock_file_ex.argtypes = [wintypes.HANDLE, *[wintypes.DWORD] * 4, ctypes.c_void_p]
+    _lock_file_ex.restype = wintypes.BOOL
 
     def _lock(fd: int) -> None:
         os.lseek(fd, 0, os.SEEK_SET)
         msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+
+    def _lock_shared(fd: int) -> None:
+        overlapped = ctypes.create_string_buffer(OVERLAPPED_BYTES)
+        if not _lock_file_ex(msvcrt.get_osfhandle(fd), LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, overlapped):
+            raise ctypes.WinError(ctypes.get_last_error())
 
     def _unlock(fd: int) -> None:
         os.lseek(fd, 0, os.SEEK_SET)
@@ -31,6 +51,9 @@ else:  # pragma: no cover - platform branch
 
     def _lock(fd: int) -> None:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def _lock_shared(fd: int) -> None:
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
 
     def _unlock(fd: int) -> None:
         fcntl.flock(fd, fcntl.LOCK_UN)
@@ -91,13 +114,16 @@ class FileLock:
 
 
 def is_locked(path: Path) -> bool:
-    """Whether another holder has the lock on `path`, without creating the file when it's missing."""
+    """Whether another holder has the lock on `path`, without creating the file when it's missing. A file that can't
+    be opened (Windows refuses while it's being deleted) counts as locked: nobody may take its holder for dead."""
     try:
         fd = os.open(path, os.O_RDWR)
     except FileNotFoundError:
         return False
+    except PermissionError:
+        return True
     try:
-        _lock(fd)
+        _lock_shared(fd)
     except OSError:
         return True
     else:
@@ -160,7 +186,17 @@ class LockFolder:
         return self.root / "runs" / f"{run_id}.pids"
 
     def worker_lock_path(self, worker_id: str) -> Path:
-        return self.root / "workers" / f"{worker_id}.lock"
+        return self.workers / f"{worker_id}.lock"
+
+    @property
+    def workers(self) -> Path:
+        return self.root / "workers"
+
+    def live_workers(self) -> int:
+        """How many workers are running: the held worker locks, without those of console `--now` runs."""
+        return sum(
+            is_locked(path) for path in self.workers.glob("*.lock") if not path.name.startswith(CONSOLE_WORKER_PREFIX)
+        )
 
     @property
     def migrate_lock_path(self) -> Path:

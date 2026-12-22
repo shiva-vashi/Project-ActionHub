@@ -10,6 +10,7 @@
       {% if progress and progress.reported_outcome %}<span class="badge muted">reported {{ progress.reported_outcome }}</span>{% endif %}
     </div>
   </div>
+  {% if run.status == "queued" and not workers %}{% include "_no_worker.html" %}{% endif %}
   {% if not progress %}
   <p class="muted">{% if run.finished %}The run ended before its command started.{% else %}Waiting for a worker to start it.{% endif %}</p>
   {% else %}
@@ -28,7 +29,7 @@
     {% for item in progress.items %}
     <tr>
       <td>{{ item.name }} <span class="muted">{{ item.item_id }}</span></td>
-      <td class="status {{ item.status }}">{{ item.status }}</td>
+      {% if run.finished and item.status == "running" %}<td class="status cancelled">not finished</td>{% else %}<td class="status {{ item.status }}">{{ item.status }}</td>{% endif %}
       <td>{{ item.started_at or "" }}</td><td>{{ item.finished_at or "" }}</td>
       <td>{{ item.error_message or "" }}</td>
     </tr>

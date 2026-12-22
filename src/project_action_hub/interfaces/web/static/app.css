@@ -86,7 +86,7 @@ h3 { font-size: 1rem; margin: 1.25rem 0 .5rem; }
 .nav a[aria-current="page"] { background: var(--accent); color: var(--accent-text); }
 .nav-title { font-size: .75rem; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); margin: 1rem 0 0; }
 .nav-error { color: var(--bad); font-size: .85rem; margin: 0; }
-.theme-toggle { margin-top: auto; }
+.worker { display: flex; align-items: center; gap: .5rem; padding: 0 .5rem; font-size: .85rem; margin: auto 0 0; }
 main { padding: 1.5rem 2rem; min-width: 0; max-width: 1200px; }
 footer { color: var(--muted); font-size: .8rem; margin-top: 2rem; }
 @media (max-width: 760px) {
@@ -108,6 +108,7 @@ footer { color: var(--muted); font-size: .8rem; margin-top: 2rem; }
 .badges { display: flex; gap: .35rem; flex-wrap: wrap; }
 .dot { width: .55rem; height: .55rem; border-radius: 50%; flex: none; background: var(--muted); }
 .dot.ok { background: var(--ok); } .dot.bad { background: var(--bad); }
+.dot.warn { background: var(--warn); }
 
 .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(18rem, 1fr)); gap: 1rem; }
 .card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 1rem;
@@ -152,6 +153,8 @@ button:hover { filter: brightness(.95); }
 .actions { margin-top: 1rem; display: flex; gap: .5rem; flex-wrap: wrap; }
 .error { background: var(--bad-bg); color: var(--bad); border: 1px solid var(--bad); border-radius: 6px; padding: .6rem; }
 .notes { background: var(--warn-bg); border-radius: 6px; padding: .5rem .75rem; }
+.no-worker { margin: .75rem 0; }
+.no-worker code { display: block; margin-top: .25rem; overflow-wrap: anywhere; user-select: all; }
 .notes ul { margin: .25rem 0 0; padding-left: 1.2rem; }
 
 /* Output */

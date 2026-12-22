@@ -220,13 +220,16 @@ class RunStore:
         error_code: str | None = None,
         error_message: str | None = None,
         result: object = None,
+        worker_id: str | None = None,
     ) -> bool:
-        """Record a running run's end. False when it isn't running any more (someone else recorded it)."""
+        """Record a running run's end. False when it isn't running any more (someone else recorded it), or, given
+        `worker_id`, when another worker claimed it since."""
         with self._connect() as conn:
             return bool(
                 conn.execute(
                     "UPDATE task_runs SET status = ?, finished_at = ?, exit_code = ?, error_code = ?,"
-                    " error_message = ?, result = ? WHERE run_id = ? AND status = 'running'",
+                    " error_message = ?, result = ? WHERE run_id = ? AND status = 'running'"
+                    " AND worker_id IS COALESCE(?, worker_id)",
                     (
                         str(status),
                         self._now(),
@@ -235,6 +238,7 @@ class RunStore:
                         error_message,
                         json.dumps(result, default=str) if result is not None else None,
                         run_id,
+                        worker_id,
                     ),
                 ).rowcount
             )

@@ -31,13 +31,16 @@ Control blocks the `.venv\Scripts\project-action-hub.exe` launcher, use `uv run 
 | `run TASK ... --wait [--timeout S]` | queue it and wait for a worker to finish it |
 | `run-repo REPO TASK [-p key=value ...] [--params JSON] [--priority N] [--dry-run] [--now \| --wait [--timeout S]]` | queue a run of an onboarded repository's task (see [Task contract](../reference/task-contract.md#running-a-repository-task)); `--now` and `--wait` work as for `run`, and also print how far it got |
 | `runs [--status S] [--task T] [--limit N] [--json]` | recent runs, newest first |
-| `queue [--json]` | running runs, then queued runs by priority and age |
+| `queue [--json]` | running runs, then queued runs by priority and age, and how many workers are running; with none, the command that starts one (`--json` prints the runs only) |
 | `show RUN_ID [--json]` | one run, its inputs, result and steps; for a repository task, also its command line (quoted as this platform's shell reads it: Windows rules on Windows), progress, items and latest 20 log lines (`--json`: every line, under `progress`) |
 | `output RUN_ID [--stderr] [--tail N]` | what a repository task run's command printed so far: its whole standard output, or with `--stderr` its standard error; `--tail N` prints only the last N lines (from at most the last 8 MiB) |
 | `cancel RUN_ID` | cancel a queued run; ask a running one to stop at its next step |
 | `priority RUN_ID N` | change a queued run's priority |
 | `config show [--scope S]` | every setting, its value (secrets masked) and the file or variable that set it |
 | `db backup TARGET` | copy the database (a file, or into an existing folder) while the app runs |
+
+`runs`, `queue`, `show` and `--wait` first record a run whose worker and process are both gone as
+[abandoned](tasks.md#abandoned-runs-and-orphans), so none shows as running, and `--wait` ends instead of waiting for it.
 
 `--tracking-id ID` logs the command under your own tracking ID, to follow one request across systems.
 
@@ -62,6 +65,9 @@ the worker's config folder and environment), within the lock slots. Run as many 
 `metadata_dir`: the slots are shared. Ctrl+C (or SIGTERM) stops starting runs; runs already going keep running and
 record their own result. See [Tasks](tasks.md) for statuses, retries, timeouts and cancelling.
 
+To see whether one is running, look at the foot of the web UI's sidebar, run `queue`, or read `workers` in the API's
+`GET /health`. All three count the workers that share the `metadata_dir`; a console `--now` run isn't one.
+
 ### On a schedule
 
 Queue the run from the scheduler and let the worker run it, or run it in place:
@@ -83,7 +89,7 @@ JSON over HTTP; FastAPI's docs are at `/docs`.
 
 | Call | Does |
 |---|---|
-| `GET /health` | status, version, environment (no token needed) |
+| `GET /health` | `status`, `version`, `environment` and `workers`, how many are running (no token needed) |
 | `GET /tasks` | the tasks and the JSON schema of their inputs |
 | `POST /runs` | queue a run: `{"task", "params", "scope", "priority", "dry_run"}` → `201` and the run |
 | `GET /runs?status=&task=&limit=` | recent runs |
@@ -101,6 +107,8 @@ JSON over HTTP; FastAPI's docs are at `/docs`.
   the response returns it in `X-Tracking-ID`. Each request logs one `http.request` event with status and duration.
 - **Errors:** `{"error", "detail", "tracking_id"}` with `404` unknown task, run or repository, or no such output, `409` the
   run's state forbids it, `422` bad input, `503` the repositories can't be read.
+- **Dead runs:** `GET /runs`, `/runs/queue` and `/runs/{run_id}` first record a run whose worker and process are both
+  gone as [abandoned](tasks.md#abandoned-runs-and-orphans).
 - **Access:** only `Host` headers in `server.allowed_hosts` are served. With `APP__SERVER__API_TOKEN` set, every call
   but `/health` needs `Authorization: Bearer <token>`. The API refuses to listen beyond this machine without a token.
 
@@ -108,7 +116,8 @@ JSON over HTTP; FastAPI's docs are at `/docs`.
 
 `project-action-hub web` serves a portal with a sidebar (the pages, and each onboarded repository with a green or red
 dot) and a light and a dark theme. It follows the system's theme until you pick one with the button at the foot of the
-sidebar; the choice is kept in the browser. A click anywhere on a repository's or a task's card opens it.
+sidebar; the choice is kept in the browser. Above that button, every page says how many workers are running. A click
+anywhere on a repository's or a task's card opens it.
 
 | Page | Shows |
 |---|---|
@@ -118,6 +127,16 @@ sidebar; the choice is kept in the browser. A click anywhere on a repository's o
 | `/runs` | running, queued and recent runs (it refreshes every 10 s), and a form to queue any registered task with JSON inputs |
 | `/runs/<run_id>` | one run with its steps, a cancel button and a priority form; for a repository task, its live progress and output |
 | `/runs/<run_id>/output/<stdout or stderr>` | everything a repository task's command printed to that stream, as plain text |
+
+The web UI only queues runs. While no worker is running, the **Runs** page and the page of a queued run say so, with the
+command that starts one:
+
+```powershell
+uv run python -m project_action_hub worker
+```
+
+The command shown adds `--env` and `--config-dir` when the web UI uses another environment than `dev` or another config
+folder than `./configs`, so the worker reads the same queue.
 
 A task's form has one field per input, required inputs first and marked `*`:
 
@@ -136,7 +155,9 @@ supports one. Inputs that don't fit the task show the form again with the reason
 A repository task's run page shows its progress: a done/total bar, its items with their status and errors, the
 latest 200 log lines and, once the command has ended, its outcome and exit code. While the run is queued or running
 the page fetches the progress and the output every 2 s (`/runs/<run_id>/progress`), and reloads itself when the run
-starts or ends; without JavaScript it refreshes every 5 s.
+starts or ends; without JavaScript it refreshes every 5 s. The sidebar's worker count updates with it. If the run's
+worker and process both die, the page shows it as failed, error code `abandoned`, at the next fetch; the step and items
+it was in show as *not finished*.
 
 Under the progress, **Output** shows the end of the command's standard output and standard error: the last 200 lines of
 each, from at most the file's last 64 KiB, with the file's size and a link to all of it as plain text. A stream with

@@ -77,8 +77,8 @@
   }
 
   // Only what changed is replaced, in place. A box the user scrolled up in keeps its text until they scroll back to
-  // its end, so what they're reading doesn't move away.
-  function updateOutput(holder) {
+  // its end, so what they're reading doesn't move away. The sidebar's worker line is such a part too.
+  function updateParts(holder) {
     document.querySelectorAll("[data-part]").forEach(function (part) {
       var fresh = holder.querySelector('[data-part="' + part.dataset.part + '"]');
       if (!fresh || fresh.innerHTML === part.innerHTML) { return; }
@@ -107,7 +107,7 @@
         if (!fresh) { return; }
         if (fresh.dataset.status !== panel.dataset.status) { keepView(); window.location.reload(); return; }
         updateProgress(fresh);
-        updateOutput(holder);
+        updateParts(holder);
         window.setTimeout(poll, every);
       })
       .catch(function () { window.setTimeout(poll, every * 3); });

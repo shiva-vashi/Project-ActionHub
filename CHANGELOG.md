@@ -45,6 +45,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   updated while it runs, each with its size and a link to the whole file as plain text. The console's
   `output RUN_ID [--stderr] [--tail N]` and the API's `GET /runs/{run_id}/output/{stdout|stderr}` give the same
   ([Running the app](docs/operations/running.md#web-ui)).
+- Whether a worker is running: every page's sidebar shows how many are, and without one the **Runs** page and a queued
+  run's page say so, with the command that starts one. `queue` prints it too (its `--json` output is unchanged), and the
+  API's `GET /health` returns the count as `workers` ([Running the app](docs/operations/running.md#worker)).
 
 ### Changed
 
@@ -123,3 +126,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   took a slot and waited there. Runs have a new `lock_key` (migration `0002_task_runs_lock_key.sql`, applied at
   startup), and `run-repo ... --now` for a busy repository exits `3` with the run left queued. Restart running
   workers after the upgrade ([Tasks](docs/operations/tasks.md#order-and-slots)).
+- A run that died with its worker no longer shows as running until another worker starts: the web UI, the API and the
+  console record it as failed, error code `abandoned`, when they read runs. The run's page reaches that state by itself,
+  `--wait` ends, and the step and items it was in show as *not finished*
+  ([Tasks](docs/operations/tasks.md#abandoned-runs-and-orphans)).
+- The worker's housekeeping also removes the lock files of workers that are gone, once they are a day old
+  ([Tasks](docs/operations/tasks.md#housekeeping)).

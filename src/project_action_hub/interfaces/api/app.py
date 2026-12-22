@@ -1,7 +1,7 @@
 """The HTTP API (JSON): queue runs of the app's tasks and of the onboarded repositories' tasks, read them, their steps
 and their progress, cancel them, change their priority.
 
-    GET   /health                         no token needed
+    GET   /health                         no token needed; "workers" is how many are running
     GET   /tasks
     POST  /runs                           {"task", "params", "scope", "priority", "dry_run"}  → 201 and the run
     GET   /runs?status=&task=&limit=
@@ -18,6 +18,8 @@ and their progress, cancel them, change their priority.
 With server.api_token set, every call but /health needs `Authorization: Bearer <token>`. Errors are
 {"error", "detail", "tracking_id"} with 404 (unknown task, run or repository, or no such output), 409 (the run's
 state forbids it), 422 (bad input) or 503 (the repositories can't be read).
+
+The calls that read runs first record any whose worker and process are both gone as abandoned.
 """
 
 import dataclasses
@@ -100,8 +102,14 @@ def create_app(app: tasks.App) -> FastAPI:
         return JSONResponse(body, status_code=code)
 
     @api.get("/health")
-    def health() -> dict[str, str]:
-        return {"status": "ok", "version": __version__, "environment": app.config.environment.value}
+    def health() -> dict[str, str | int]:
+        # Open to anyone: a count of workers, never their IDs, which hold the host's name.
+        return {
+            "status": "ok",
+            "version": __version__,
+            "environment": app.config.environment.value,
+            "workers": tasks.worker_count(app),
+        }
 
     router = APIRouter(dependencies=[Depends(authorize)])
 
@@ -134,18 +142,22 @@ def create_app(app: tasks.App) -> FastAPI:
 
     @router.get("/runs")
     def list_runs(
+        request: Request,
         run_status: Annotated[RunStatus | None, Query(alias="status")] = None,
         task: str | None = None,
         limit: Annotated[int, Query(ge=1, le=500)] = 50,
     ) -> list[dict[str, Any]]:
+        tasks.record_dead_runs(app, request_log(request))
         return [run_json(record) for record in app.queue.history(status=run_status, task=task, limit=limit)]
 
     @router.get("/runs/queue")
-    def queue() -> list[dict[str, Any]]:
+    def queue(request: Request) -> list[dict[str, Any]]:
+        tasks.record_dead_runs(app, request_log(request))
         return [run_json(record) for record in (*app.queue.running(), *app.queue.queued())]
 
     @router.get("/runs/{run_id}")
-    def get_run(run_id: str) -> dict[str, Any]:
+    def get_run(run_id: str, request: Request) -> dict[str, Any]:
+        tasks.record_dead_runs(app, request_log(request))
         record = app.queue.get(run_id)
         body = run_json(record, app.queue.steps(run_id))
         progress = tasks.repo_progress(app, run_id)

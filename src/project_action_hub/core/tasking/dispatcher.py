@@ -6,7 +6,8 @@ every program that process recorded in the run's pids file, with everything thos
 
 Several workers may share one metadata_dir: the slot locks are shared, a run is claimed by exactly one of them, and
 each holds a worker lock while it lives. If a worker dies, its runs are orphans: while their process lives (its run
-lock is held) they keep a slot reserved; once it's gone too, any worker records them as abandoned.
+lock is held) they keep a slot reserved; once it's gone too, any worker, or any interface that reads the runs, records
+them as abandoned (reconcile_orphans).
 
 A run that can't start because there aren't enough free slots blocks the runs behind it: an exclusive run
 isn't starved by a stream of smaller ones. A run whose lock key a running run holds doesn't block them: it takes no
@@ -25,10 +26,11 @@ from datetime import timedelta
 from pathlib import Path
 from typing import Protocol
 
+from project_action_hub.core.clock import to_iso
 from project_action_hub.core.logging import RUN_LOG_PATTERNS, ErrorCode, LogContext
 from project_action_hub.core.processes import kill_recorded
 from project_action_hub.core.tasking.engine import Engine
-from project_action_hub.core.tasking.locks import FileLock, is_locked, release_all
+from project_action_hub.core.tasking.locks import WORKER_LOCK_WAIT_SECONDS, FileLock, is_locked, release_all
 from project_action_hub.core.tasking.models import RunRecord, RunStatus
 
 HOUSEKEEPING_SECONDS = 3600.0
@@ -89,7 +91,8 @@ class Dispatcher:
 
     def start(self) -> None:
         self._worker_lock = FileLock(self.engine.locks.worker_lock_path(self.worker_id))
-        if not self._worker_lock.try_acquire():  # pragma: no cover - worker IDs are unique
+        # Worker IDs are unique, so only a process counting the workers can be in the way, for a moment: try again.
+        if not self._worker_lock.acquire(WORKER_LOCK_WAIT_SECONDS):
             raise RuntimeError(f"Worker {self.worker_id} is already running")
         self.log.info(f"Worker {self.worker_id} started", "worker.start")
 
@@ -252,11 +255,11 @@ class Dispatcher:
         removed = self.engine.store.prune(older_than_days=config.settings.tasks.history_keep_days)
         cutoff = self.engine.clock.now() - timedelta(days=config.settings.logging.retention_days)
         logs = remove_older(config.paths.logs_dir, cutoff.timestamp(), RUN_LOG_PATTERNS)
-        locks = remove_older(
-            self.engine.locks.root / "runs",
-            self.engine.clock.now().timestamp() - STALE_LOCK_SECONDS,
-            ("*.lock",),
-            skip_locked=True,
+        # A worker's lock file is new when it starts, so a day-old one nobody holds can't be a starting worker's.
+        stale = self.engine.clock.now().timestamp() - STALE_LOCK_SECONDS
+        locks = sum(
+            remove_older(folder, stale, ("*.lock",), skip_locked=True)
+            for folder in (self.engine.locks.root / "runs", self.engine.locks.workers)
         )
         locks += self._remove_stale_pids()
         if removed or logs or locks:
@@ -276,11 +279,15 @@ class Dispatcher:
 
 
 def reconcile_orphans(
-    engine: Engine, log: LogContext, *, worker_id: str, ignore: Container[str] = ()
+    engine: Engine, log: LogContext, *, worker_id: str = "", ignore: Container[str] = (), starting_seconds: float = 0
 ) -> list[RunRecord]:
     """Record every running run whose worker and process are both gone as abandoned, which frees its lock key; return
-    the orphans whose process still runs. Skips `worker_id`'s own runs and the run IDs in `ignore`."""
+    the orphans whose process still runs. Skips `worker_id`'s own runs and the run IDs in `ignore`. A run claimed less
+    than `starting_seconds` ago whose process hasn't recorded its ID counts as live: the process may be starting.
+
+    Any number of processes may do this at once: each run's end is recorded, and logged, by exactly one of them."""
     live: list[RunRecord] = []
+    starting_since = to_iso(engine.clock.now() - timedelta(seconds=starting_seconds))
     for run in engine.store.running():
         if run.run_id in ignore or not run.worker_id or run.worker_id == worker_id:
             continue
@@ -289,9 +296,13 @@ def reconcile_orphans(
         if is_locked(engine.locks.run_lock_path(run.run_id)):
             live.append(run)
             continue
+        if starting_seconds and run.pid is None and (run.started_at or "") > starting_since:
+            live.append(run)
+            continue
         if engine.store.finish(
             run.run_id,
             RunStatus.FAILED,
+            worker_id=run.worker_id,  # not the next attempt, if another worker claimed it meanwhile
             error_code=ErrorCode.ABANDONED,
             error_message=f"Worker {run.worker_id} and the run's process stopped before it finished",
         ):

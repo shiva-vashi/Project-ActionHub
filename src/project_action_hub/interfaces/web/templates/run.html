@@ -16,7 +16,7 @@
 </form>
 {% endif %}
 </div>
-{% if repo %}{% include "_progress.html" %}{% endif %}
+{% if repo %}{% include "_progress.html" %}{% elif run.status == "queued" and not workers %}{% include "_no_worker.html" %}{% endif %}
 <h3>Run</h3>
 <table>
   <tr><th>Run</th><td>{{ run.run_id }}</td></tr>
@@ -38,7 +38,7 @@
   <tr><th>#</th><th>Step</th><th>Status</th><th>Attempt</th><th>Duration</th><th>Error</th></tr>
   {% for step in steps %}
   <tr>
-    <td>{{ step.seq }}</td><td>{{ step.name }}</td><td class="status {{ step.status }}">{{ step.status }}</td>
+    <td>{{ step.seq }}</td><td>{{ step.name }}</td>{% if run.finished and step.status == "running" %}<td class="status cancelled">not finished</td>{% else %}<td class="status {{ step.status }}">{{ step.status }}</td>{% endif %}
     <td>{{ step.attempt }}</td><td>{% if step.duration_ms is not none %}{{ step.duration_ms }} ms{% endif %}</td>
     <td>{% if step.error_code %}[{{ step.error_code }}] {{ step.error_message }}{% endif %}</td>
   </tr>

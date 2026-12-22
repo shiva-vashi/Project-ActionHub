@@ -1,5 +1,6 @@
 """An App (tasks.open_app) on a temporary config folder, and the app's tasks plus the sample task tests queue."""
 
+from contextlib import AbstractContextManager
 from pathlib import Path
 from typing import Any
 
@@ -8,7 +9,8 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from helpers.config import base_config, write_config_dir
 from project_action_hub import tasks
-from project_action_hub.core.tasking import TaskContext, TaskRegistry
+from project_action_hub.core.tasking import RunRecord, TaskContext, TaskRegistry
+from project_action_hub.core.tasking.locks import FileLock
 
 SAMPLE_TASK = "greet"
 GREETING_FILE = "greeting.txt"
@@ -74,3 +76,15 @@ def write_output(app: tasks.App, run_id: str, *, stdout: bytes | None = None, st
         if data is not None:
             (folder / name).write_bytes(data)
     return folder
+
+
+def dead_run(app: tasks.App, run: RunRecord) -> str:
+    """Leave the queued `run` as a killed worker does: running, its process started, both gone. Returns its ID."""
+    app.engine.store.claim(run.run_id, worker_id="w-dead", host="secret-host")
+    app.engine.store.set_pid(run.run_id, 4242)
+    return run.run_id
+
+
+def running_worker(app: tasks.App, worker_id: str = "w-live") -> AbstractContextManager[FileLock]:
+    """Hold a worker's lock for the block, as a running worker does."""
+    return FileLock(app.engine.locks.worker_lock_path(worker_id)).hold(5)

@@ -5,10 +5,11 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from helpers.app import make_app, write_output
+from helpers.app import dead_run, make_app, running_worker, write_output
 from helpers.repos import onboard_tool_repo
 from project_action_hub import tasks
 from project_action_hub.core.exceptions import ConfigError
+from project_action_hub.core.logging import LogContext
 from project_action_hub.interfaces import api
 from project_action_hub.interfaces.http import TRACKING_HEADER
 
@@ -342,3 +343,40 @@ def test_output_that_doesnt_exist_maps_to_status_codes(tmp_path: Path) -> None:
         (404, "OutputNotFoundError"),
     ]
     assert unknown_stream.status_code == 422
+
+
+def test_health_counts_the_workers_without_naming_them(tmp_path: Path) -> None:
+    # Arrange
+    http, app = client(tmp_path, api_token=TOKEN)
+
+    # Act
+    none = http.get("/health")
+    with running_worker(app, "secret-host-1"):
+        one = http.get("/health")
+
+    # Assert
+    assert (none.json()["workers"], one.json()["workers"]) == (0, 1)
+    assert "secret-host" not in one.text
+
+
+@pytest.mark.parametrize("path", ["/runs/{run_id}", "/runs?status=failed", "/runs"])
+def test_dead_run_reads_as_abandoned(tmp_path: Path, path: str) -> None:
+    # Arrange
+    http, app = client(tmp_path)
+    run_id = dead_run(app, app.queue.submit("greet", ctx=LogContext.start()))
+
+    # Act
+    body = http.get(path.format(run_id=run_id)).json()
+
+    # Assert
+    run = body[0] if isinstance(body, list) else body
+    assert (run["run_id"], run["status"], run["error_code"]) == (run_id, "failed", "abandoned")
+
+
+def test_queue_leaves_out_a_dead_run(tmp_path: Path) -> None:
+    # Arrange
+    http, app = client(tmp_path)
+    dead_run(app, app.queue.submit("greet", ctx=LogContext.start()))
+
+    # Act / Assert
+    assert http.get("/runs/queue").json() == []

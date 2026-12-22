@@ -6,12 +6,14 @@ wires services to an ops feature; the work itself lives in ops/.
 The interfaces never touch the engine directly: they call open_app() and then the App's queue, run_here(),
 wait_for(), run_worker() or backup_database(). The App's repos lists the onboarded repositories and their tasks;
 queue_repo_task() queues a run of one of them (the repo-task task), repo_progress() reads how far it got, and
-repo_output_tail() and repo_output_text() read what its command printed.
+repo_output_tail() and repo_output_text() read what its command printed. worker_count() says whether queued runs will
+start, and an interface calls record_dead_runs() before it reads runs, so none that died shows as running.
 """
 
 import os
 import socket
 import sqlite3
+import subprocess
 import sys
 import threading
 import time
@@ -29,7 +31,7 @@ from project_action_hub.bootstrap import (
 )
 from project_action_hub.core.clock import Clock
 from project_action_hub.core.config import LoadedConfig, load_config
-from project_action_hub.core.config.loader import CONFIG_DIR_VARIABLE, ENVIRONMENT_VARIABLE
+from project_action_hub.core.config.loader import CONFIG_DIR_VARIABLE, DEFAULT_ENVIRONMENT, ENVIRONMENT_VARIABLE
 from project_action_hub.core.db import MigrationSource, database_path
 from project_action_hub.core.exceptions import OutputNotFoundError
 from project_action_hub.core.logging import LogContext, configure_logging, configure_run_logging
@@ -47,7 +49,7 @@ from project_action_hub.core.tasking import (
     open_engine,
     reconcile_orphans,
 )
-from project_action_hub.core.tasking.locks import FileLock
+from project_action_hub.core.tasking.locks import CONSOLE_WORKER_PREFIX, WORKER_LOCK_WAIT_SECONDS, FileLock
 from project_action_hub.ops import repo_tasks
 from project_action_hub.ops.repo_tasks import (
     OutputStream,
@@ -78,6 +80,7 @@ __all__ = [
     "open_app",
     "queue_repo_task",
     "read_config",
+    "record_dead_runs",
     "repo_output_tail",
     "repo_output_text",
     "repo_progress",
@@ -85,6 +88,8 @@ __all__ = [
     "run_here",
     "run_worker",
     "wait_for",
+    "worker_command",
+    "worker_count",
 ]
 
 REGISTRY = TaskRegistry()
@@ -96,7 +101,7 @@ MIGRATIONS: tuple[MigrationSource, ...] = (repo_tasks.MIGRATIONS,)
 REPO_TASK = "repo-task"
 
 RUN_CLAIMED_COMMAND = "run-claimed"
-WORKER_LOCK_WAIT_SECONDS = 5.0
+RUN_START_SECONDS = 30.0  # a claimed run's process may take this long to start before record_dead_runs() gives it up
 OUTPUT_TAIL_LINES, OUTPUT_TAIL_BYTES = 200, 64 * 1024  # how much of an output file repo_output_tail() reads
 
 
@@ -228,10 +233,35 @@ def _repo_run_dir(app: App, run: RunRecord) -> Path:
     return app.config.paths.output_dir / run.run_id
 
 
+def worker_count(app: App) -> int:
+    """How many workers are running now. Console `--now` runs don't count: they start no queued run."""
+    return app.engine.locks.live_workers()
+
+
+def worker_command(app: App) -> str:
+    """The command that starts a worker for this app's config, to run in ActionHub's folder."""
+    options: list[str] = []
+    if app.config.environment is not DEFAULT_ENVIRONMENT:
+        options += ["--env", app.config.environment.value]
+    if app.config.config_dir != (Path.cwd() / "configs").resolve():
+        options += ["--config-dir", str(app.config.config_dir)]
+    return subprocess.list2cmdline(["uv", "run", "python", "-m", "project_action_hub", *options, "worker"])
+
+
+def record_dead_runs(app: App, ctx: LogContext) -> None:
+    """Record running runs whose worker and process are both gone as abandoned, as a worker would. Call it before
+    reading runs: it's one small query when nothing runs, and repeating it changes nothing. A database too busy to
+    record it is logged, not raised: the next read tries again."""
+    try:
+        reconcile_orphans(app.engine, ctx, starting_seconds=RUN_START_SECONDS)
+    except sqlite3.OperationalError as exc:
+        ctx.warning(f"Couldn't check for dead runs: {exc}", "task.reconcile")
+
+
 def run_here(app: App, run_id: str) -> int:
     """Run a queued run in this process now, taking its lock slots here. When the slots are taken, or
     a running run holds its lock key, the run stays queued for a worker and EXIT_BUSY is returned."""
-    worker_id = f"console-{socket.gethostname()}-{os.getpid()}-{uuid.uuid4().hex[:6]}"
+    worker_id = f"{CONSOLE_WORKER_PREFIX}{socket.gethostname()}-{os.getpid()}-{uuid.uuid4().hex[:6]}"
     # Holding a worker lock tells every dispatcher this run has a live owner, so none records it as abandoned.
     with FileLock(app.engine.locks.worker_lock_path(worker_id)).hold(WORKER_LOCK_WAIT_SECONDS):
         # With no worker running, nothing else frees the lock key of a run that died.
@@ -242,10 +272,12 @@ def run_here(app: App, run_id: str) -> int:
 
 
 def wait_for(app: App, run_id: str, *, timeout: float | None = None) -> RunRecord:
-    """Poll until the run finishes, or `timeout` seconds pass. Returns its latest record either way."""
+    """Poll until the run finishes, dies with its worker, or `timeout` seconds pass. Returns its latest record."""
+    ctx = LogContext.start()
     deadline = None if timeout is None else time.monotonic() + timeout
     poll = app.config.settings.tasks.poll_seconds
     while True:
+        record_dead_runs(app, ctx)
         record = app.engine.store.get(run_id)
         if record.finished or (deadline is not None and time.monotonic() >= deadline):
             return record

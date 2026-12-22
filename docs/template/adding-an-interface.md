@@ -1,6 +1,6 @@
 ---
 title: Adding an interface
-last_updated: 2026-12-17
+last_updated: 2026-12-21
 ---
 
 # Adding an interface
@@ -16,6 +16,8 @@ does the same thing: parse the request, call `tasks.py`, show the result.
   - `App.queue` for runs: submit, history, get, steps, cancel, set priority;
   - `App.repos` for the onboarded repositories: `repos()`, `get(name)`, `reload()`;
   - `tasks.queue_repo_task` to queue a repository's task and `tasks.repo_progress` to read how far its run got;
+  - `tasks.record_dead_runs` before every read of runs, so a run that died with its worker doesn't show as running;
+  - `tasks.worker_count` and `tasks.worker_command` to say whether a worker is running and how to start one;
   - `tasks.run_here`, `tasks.wait_for`, `tasks.run_worker` and `tasks.backup_database`.
 
   Types `tasks.py` exports (`tasks.Repo`, `tasks.RepoTask`, `tasks.RepoRunProgress`) and types and errors from

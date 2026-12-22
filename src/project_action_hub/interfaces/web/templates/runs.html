@@ -3,6 +3,7 @@
 {% block title %}Runs · {{ app_name }}{% endblock %}
 {% block content %}
 <h1>Runs</h1>
+{% if not workers %}{% include "_no_worker.html" %}{% endif %}
 <h2>Running</h2>
 {% with runs = running %}{% include "_runs.html" %}{% endwith %}
 <h2>Queued</h2>
