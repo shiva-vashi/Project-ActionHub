@@ -11,6 +11,7 @@ from project_action_hub import main, tasks
 from project_action_hub.core.exceptions import (
     AppError,
     ConfigError,
+    InvalidRequestError,
     InvalidRunStateError,
     OutputNotFoundError,
     RepoCatalogError,
@@ -19,7 +20,6 @@ from project_action_hub.core.exceptions import (
     ScheduleNotFoundError,
     UnknownTaskError,
 )
-from project_action_hub.core.tasking import InvalidRequestError
 from project_action_hub.interfaces import console, http, server_cli
 
 

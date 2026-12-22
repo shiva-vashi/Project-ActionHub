@@ -39,6 +39,7 @@ from project_action_hub import __version__, tasks
 from project_action_hub.core.clock import to_iso
 from project_action_hub.core.exceptions import (
     AppError,
+    InvalidRequestError,
     OutputNotFoundError,
     RepoCatalogError,
     RepoNotFoundError,
@@ -46,7 +47,7 @@ from project_action_hub.core.exceptions import (
     ScheduleNotFoundError,
     UnknownTaskError,
 )
-from project_action_hub.core.tasking import InvalidRequestError, RunRecord, RunStatus
+from project_action_hub.core.tasking import RunRecord, RunStatus
 from project_action_hub.interfaces.http import add_common_middleware, error_status, plain_text, request_log
 from project_action_hub.interfaces.web.forms import Prefill, fields_for, parse_inputs, posted_inputs, prefill
 
@@ -95,8 +96,9 @@ class ScheduleForm:
         """The times, from the fields that belong to `every`: the form posts the others too. Raises
         InvalidRequestError."""
         entered = {"minute": self.minute.strip() or None, "at": self.at.strip() or None, "days": self.days}
-        wanted = {"hourly": ("minute",), "daily": ("at",), "weekly": ("at", "days")}.get(self.every, ())
-        return tasks.check_timing({"every": self.every, **{name: entered[name] for name in wanted}})
+        return tasks.check_timing(
+            {"every": self.every, **{name: entered[name] for name in tasks.timing_fields(self.every)}}
+        )
 
 
 @dataclass(frozen=True)
@@ -163,10 +165,19 @@ class Pages:
         )
 
     def schedule_times(self) -> dict[str, Any]:
-        """What the schedules' pages need to show times: now, as local time and as stored, and the days."""
-        clock = self.app.engine.clock
-        now = clock.now()
-        return {"now": clock.local(now), "now_iso": to_iso(now), "days": [day.value for day in tasks.Day]}
+        """What the schedules' pages need to show times: now, as local time and as stored, the days, and which kinds of
+        schedule each time field is shown for."""
+        now = tasks.current_time(self.app)
+        shown_for = {
+            name: " ".join(every for every in tasks.Every if name in tasks.timing_fields(every))
+            for name in ("minute", "days", "at")
+        }
+        return {
+            "now": now,
+            "now_iso": to_iso(now),
+            "days": [day.value for day in tasks.Day],
+            "shown_for": shown_for,
+        }
 
     def new_schedule(  # noqa: PLR0913 - everything the form shows
         self,
@@ -644,7 +655,7 @@ def run_when(run: RunRecord) -> str:
 
 def run_repo(run: RunRecord) -> tuple[str, str] | None:
     """(repository, task) of a repository task run, else None."""
-    if run.task != tasks.REPO_TASK:
+    if not tasks.is_repo_task(run):
         return None
     return str(run.params.get("repo", "")), str(run.params.get("task", ""))
 

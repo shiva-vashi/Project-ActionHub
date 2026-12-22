@@ -11,7 +11,7 @@ import pytest
 from pydantic import ValidationError
 
 from helpers.clock import NEW_YORK, zone
-from project_action_hub.ops.schedules import Timing
+from project_action_hub.ops.schedules import Timing, timing_fields
 from project_action_hub.ops.schedules.timing import ToLocal
 
 INDIA = zone(5.5)
@@ -214,3 +214,11 @@ def test_system_clock_follows_the_systems_clock_changes() -> None:
 
     # Assert
     assert done.stdout.split() == ["2027-03-14T03:30:00-07:00", "2027-03-15T02:30:00-07:00"]
+
+
+@pytest.mark.parametrize(
+    ("every", "fields"),
+    [("hourly", ("minute",)), ("daily", ("at",)), ("weekly", ("at", "days")), ("yearly", ()), ("", ())],
+)
+def test_timing_fields_names_what_each_kind_takes(every: str, fields: tuple[str, ...]) -> None:
+    assert timing_fields(every) == fields

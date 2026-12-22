@@ -11,16 +11,12 @@ from typing import Any
 from pydantic import ValidationError
 
 from project_action_hub.core.config.loader import check_scope
-from project_action_hub.core.exceptions import AppError
+from project_action_hub.core.exceptions import InvalidRequestError
 from project_action_hub.core.logging import LogContext, new_run_id
 from project_action_hub.core.tasking.engine import Engine
 from project_action_hub.core.tasking.models import RunRecord, RunStatus, StepRecord
 from project_action_hub.core.tasking.registry import TaskSpec
 from project_action_hub.core.tasking.store import AlongWith
-
-
-class InvalidRequestError(AppError):
-    """The request doesn't fit the task: bad inputs, a missing or unexpected scope, an unsupported dry run."""
 
 
 class TaskQueue:

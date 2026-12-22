@@ -1,7 +1,7 @@
 """Task engine: the registry, the SQLite queue, lock slots, the run executor and the worker's dispatcher."""
 
 from project_action_hub.core.tasking.alerts import AlertOutbox, RunAlert
-from project_action_hub.core.tasking.context import Step, TaskContext, run_steps
+from project_action_hub.core.tasking.context import RunTracker, Step, TaskContext, run_steps
 from project_action_hub.core.tasking.dispatcher import (
     Dispatcher,
     Launcher,
@@ -19,7 +19,7 @@ from project_action_hub.core.tasking.executor import (
     execute_run,
 )
 from project_action_hub.core.tasking.models import RunRecord, RunStatus, StepRecord, StepStatus
-from project_action_hub.core.tasking.queue import InvalidRequestError, TaskQueue
+from project_action_hub.core.tasking.queue import TaskQueue
 from project_action_hub.core.tasking.registry import NoParams, TaskRegistry, TaskSpec
 from project_action_hub.core.tasking.store import AlongWith
 
@@ -33,13 +33,13 @@ __all__ = [
     "AlongWith",
     "Dispatcher",
     "Engine",
-    "InvalidRequestError",
     "Launcher",
     "NoParams",
     "RunAlert",
     "RunProcess",
     "RunRecord",
     "RunStatus",
+    "RunTracker",
     "Step",
     "StepRecord",
     "StepStatus",

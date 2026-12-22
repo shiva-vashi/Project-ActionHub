@@ -63,7 +63,8 @@ def _execute(engine: Engine, record: RunRecord, log: LogContext) -> int:
         log=log,
         config=config,
         output_dir=output_dir,
-        store=engine.store,
+        tracker=engine.store,
+        clock=engine.clock,
         pids_file=engine.locks.run_pids_path(record.run_id),
     )
 
@@ -103,7 +104,7 @@ def _failed_attempt(engine: Engine, record: RunRecord, log: LogContext, exc: Exc
     info = ErrorInfo.from_exception(exc)
     settings = engine.config.settings.tasks
     if info.retryable and record.attempt < record.max_attempts:
-        delay = settings.retry_backoff_seconds * 2 ** (record.attempt - 1)
+        delay = settings.retry_delay_seconds(record.attempt)
         engine.store.requeue(record.run_id, delay_seconds=delay, error_code=info.code, error_message=info.message)
         log.warning(
             f"{record.task} attempt {record.attempt}/{record.max_attempts} failed ({info.code});"

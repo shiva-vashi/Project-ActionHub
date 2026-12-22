@@ -11,11 +11,11 @@
       {% endfor %}
     </select>
   </div>
-  <div class="field" data-for="hourly">
+  <div class="field" data-for="{{ shown_for.minute }}">
     <label for="minute">Minute <span class="help">Every hour: the minute of the hour, 0 to 59.</span></label>
     <input id="minute" name="minute" type="number" min="0" max="59" step="1" value="{{ form.minute }}">
   </div>
-  <div class="field" data-for="weekly">
+  <div class="field" data-for="{{ shown_for.days }}">
     <fieldset>
       <legend>Days</legend>
       <div class="days">
@@ -25,7 +25,7 @@
       </div>
     </fieldset>
   </div>
-  <div class="field" data-for="daily weekly">
+  <div class="field" data-for="{{ shown_for.at }}">
     <label for="at">Time <span class="help">On the day the clocks change, it still runs once.</span></label>
     <input id="at" name="at" type="time" value="{{ form.at }}">
   </div>

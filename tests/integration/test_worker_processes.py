@@ -229,7 +229,8 @@ def test_worker_sends_one_alert_for_each_failed_or_crashed_run_process(tmp_path:
     last = queue.submit("echo", {"text": "no alert"}, ctx=ctx)
     sender = FakeSender()
     outbox = AlertOutbox(engine.store.path, engine.clock)
-    alerts = AlertDelivery(outbox=outbox, settings=engine.config.settings.alerts, sender=sender, log=ctx)
+    settings = engine.config.settings.alerts
+    alerts = AlertDelivery(outbox=outbox, settings=settings, sender=sender, title_of=lambda run: run.task, log=ctx)
     launcher = SubprocessLauncher([sys.executable, str(RUN_CHILD), str(folder)])
     worker = Dispatcher(engine, launcher, ctx, on_tick=(alerts.tick,))
     worker.start()

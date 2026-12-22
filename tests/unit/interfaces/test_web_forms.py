@@ -4,7 +4,7 @@ from typing import Any
 
 import pytest
 
-from project_action_hub.core.tasking import InvalidRequestError
+from project_action_hub.core.exceptions import InvalidRequestError
 from project_action_hub.interfaces.web.forms import (
     CHECKBOX,
     LINES,

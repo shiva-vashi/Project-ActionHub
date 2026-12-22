@@ -1,6 +1,6 @@
 ---
 title: Adding a task
-last_updated: 2026-12-17
+last_updated: 2026-12-22
 ---
 
 # Adding a task
@@ -17,7 +17,7 @@ example, so its files no longer exist here: the code below is for reference.
 | What the work needs, as a protocol | `ops/<feature>/` | `FileSource` |
 | The thing that provides it | `services/` | `services/files.py` (`LocalFiles`) |
 | Pure helpers | `utilities/` | `utilities/text.py` (`count_words`) |
-| Building services from config | `bootstrap.py` | `Services.files` |
+| Building services from config | `bootstrap.py` | `build_file_source` |
 | The task: name, inputs, options | `tasks.py` | `@REGISTRY.task("word-count", ...)` |
 
 ## 1. Write the feature
@@ -45,7 +45,8 @@ def run_word_count(ctx: TaskContext, files: FileSource, params: WordCountParams)
 
 - The inputs are a pydantic model with `extra="forbid"`; the field descriptions show up in `tasks` and `GET /tasks`.
 - Wrap each stage in `ctx.step("<name>")`: it checks for a cancel, records the step and times it. In long loops call
-  `ctx.check_cancelled()`. Pass the step's `log` to whatever the step calls.
+  `ctx.check_cancelled()`. Pass the step's `log` to whatever the step calls. A feature that needs the time takes
+  `ctx.clock`.
 - Write files under `ctx.output_dir` (`<output_dir>/<run_id>`); skip side effects when `ctx.dry_run`.
 - Return a small JSON-able dict: it becomes the run's `result`.
 - Raise errors that map to the right [error code](../operations/logging.md#error-codes): retryable ones
@@ -57,16 +58,23 @@ A class in `services/` that talks to the outside world (files, HTTP, a database)
 It takes its settings in its constructor, not the whole config. New settings go in the config first
 ([Adding a setting](../reference/configuration.md#adding-a-setting)); secrets come from environment variables.
 
+```python
+@dataclass(frozen=True)
+class LocalFiles:
+    root: Path
+
+    def find(self, pattern: str) -> list[str]:
+        return sorted(path.relative_to(self.root).as_posix() for path in self.root.glob(pattern) if path.is_file())
+
+    def read_text(self, relative: str) -> str:
+        return (self.root / relative).read_text(encoding="utf-8")
+```
+
 ## 3. Wire it in `bootstrap.py`
 
 ```python
-@dataclass(frozen=True)
-class Services:
-    files: LocalFiles
-
-
-def build_services(config: LoadedConfig) -> Services:
-    return Services(files=LocalFiles(config.paths.input_dir))
+def build_file_source(config: LoadedConfig) -> LocalFiles:
+    return LocalFiles(config.paths.input_dir)
 ```
 
 `bootstrap.py` is the only place that builds services from config.
@@ -81,7 +89,7 @@ def build_services(config: LoadedConfig) -> Services:
     supports_dry_run=True,
 )
 def word_count(ctx: TaskContext, params: WordCountParams) -> dict[str, Any]:
-    return run_word_count(ctx, build_services(ctx.config).files, params)
+    return run_word_count(ctx, build_file_source(ctx.config), params)
 ```
 
 The function holds no logic: it builds the services and calls the feature. The console, the API and the web UI

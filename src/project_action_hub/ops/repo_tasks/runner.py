@@ -36,7 +36,7 @@ from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -46,14 +46,14 @@ from project_action_hub.core.config.loader import (
     OVERRIDE_PREFIX,
     SECRETS_FILE_VARIABLE,
 )
-from project_action_hub.core.exceptions import AppError, TaskCancelledError
+from project_action_hub.core.exceptions import AppError, InvalidRequestError, TaskCancelledError
 from project_action_hub.core.logging import CLASSIFIER, ErrorCode, LogContext
 from project_action_hub.core.logging.errors import Classification, classify_error
-from project_action_hub.core.tasking import InvalidRequestError, TaskContext
+from project_action_hub.core.tasking import TaskContext
 from project_action_hub.core.tasking.locks import FileLock
 from project_action_hub.ops.repo_tasks.events import EventEntry, EventReader
 from project_action_hub.ops.repo_tasks.store import RepoRunProgress, RepoRunStore
-from project_action_hub.services.commands import Command, CommandRunner, is_path_variable
+from project_action_hub.services.commands import Command, CommandResult, Watch, is_path_variable
 from project_action_hub.services.files import read_tail
 from project_action_hub.services.repos import ContractValidator, ManifestSnapshot, RetryRule, safe_file_name
 
@@ -103,6 +103,11 @@ def classify(exc: BaseException) -> Classification | None:
 
 
 CLASSIFIER.register(classify)
+
+
+class CommandRunner(Protocol):
+    def run(self, command: Command, watch: Watch) -> CommandResult:
+        """Run `command` to its end, or until `watch` returns a reason to stop it."""
 
 
 @dataclass(frozen=True)
@@ -326,7 +331,7 @@ def _run(ctx: TaskContext, tools: RepoRunTools, command: Command, events: Path, 
         record()
         cancelled = False
         with best_effort("check for a cancel request"):
-            cancelled = ctx.store.is_cancel_requested(run_id)
+            cancelled = ctx.is_cancel_requested()
         if cancelled:
             return CANCELLED
         if deadline is not None and tools.monotonic() >= deadline:

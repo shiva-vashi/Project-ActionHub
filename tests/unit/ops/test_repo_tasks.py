@@ -28,9 +28,11 @@ from project_action_hub.ops.repo_tasks import (
     RepoRunStore,
     RepoRunTools,
     RepoTaskParams,
+    is_repo_task,
     outcome_of,
     repo_environment,
     run_repo_task,
+    run_title,
 )
 from project_action_hub.ops.repo_tasks.events import EventProblem, EventReader
 from project_action_hub.services.commands import Command, CommandResult, Watch
@@ -129,11 +131,14 @@ class Harness:
             ctx=CTX,
             dry_run=dry_run,
         )
-        claimed = self.app.engine.store.claim(run.run_id, worker_id="worker-test", host="host")
+        store = self.app.engine.store
+        claimed = store.claim(run.run_id, worker_id="worker-test", host="host")
         assert claimed is not None
         output = self.app.config.paths.output_dir / run.run_id
         output.mkdir(parents=True)
-        return TaskContext(run=claimed, log=CTX, config=self.app.config, output_dir=output, store=self.app.engine.store)
+        return TaskContext(
+            run=claimed, log=CTX, config=self.app.config, output_dir=output, tracker=store, clock=store.clock
+        )
 
     def tools(
         self, script: Script, *, timeout: float = 0, monotonic: Callable[[], float] = lambda: 0.0
@@ -722,9 +727,10 @@ def test_run_repo_task_failing_cancel_check_is_repeated_on_the_next_poll(
     polls: list[str | None] = []
 
     def script(command: Command, watch: Watch) -> CommandResult:
-        ctx.store.request_cancel(ctx.run.run_id)
-        check = flaky(ctx.store.is_cancel_requested, lambda call: call == 1, locked())
-        monkeypatch.setattr(ctx.store, "is_cancel_requested", check)
+        store = hub.app.engine.store
+        store.request_cancel(ctx.run.run_id)
+        check = flaky(store.is_cancel_requested, lambda call: call == 1, locked())
+        monkeypatch.setattr(store, "is_cancel_requested", check)
         polls.extend([watch(), watch()])
         return CommandResult(exit_code=1, stopped=polls[-1])
 
@@ -743,7 +749,7 @@ def test_run_repo_task_timeout_stops_the_command_when_the_database_fails(
         monkeypatch.setattr(RepoRunStore, method, failing(locked()))
 
     def script(command: Command, watch: Watch) -> CommandResult:
-        monkeypatch.setattr(ctx.store, "is_cancel_requested", failing(locked()))
+        monkeypatch.setattr(hub.app.engine.store, "is_cancel_requested", failing(locked()))
         return CommandResult(exit_code=1, stopped=watch())
 
     # Act / Assert
@@ -1228,3 +1234,23 @@ def test_run_repo_task_timeout_starts_with_the_command_not_with_the_wait_for_the
 
     # Assert
     assert (now, result["outcome"]) == (16, "succeeded")
+
+
+@pytest.mark.parametrize(
+    ("task", "params", "scope", "is_repo", "title"),
+    [
+        ("repo-task", {"repo": "Tool-Repo", "task": "make"}, "", True, "Tool-Repo make"),
+        ("repo-task", {}, "", True, "? ?"),
+        ("greet", {}, "", False, "greet"),
+        ("greet", {"repo": "Tool-Repo"}, "north", False, "greet north"),
+    ],
+)
+def test_run_title_names_the_repository_task_or_the_apps_own(  # noqa: PLR0913, PLR0917 - one per column of the table
+    hub: Harness, task: str, params: dict[str, Any], scope: str, is_repo: bool, title: str
+) -> None:
+    # Arrange
+    run = dataclasses.replace(hub.context().run, task=task, params=params, scope=scope)
+
+    # Act / Assert
+    assert is_repo_task(run) is is_repo
+    assert run_title(run) == title

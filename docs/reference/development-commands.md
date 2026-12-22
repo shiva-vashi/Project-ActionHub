@@ -1,6 +1,6 @@
 ---
 title: Development commands
-last_updated: 2026-12-21
+last_updated: 2026-12-22
 ---
 
 # Development commands
@@ -122,6 +122,7 @@ rule, so it runs with the rest of the tests. The rules are in `tests/helpers/lay
 - Imports only point down this list: `main → interfaces → tasks → bootstrap → ops → services → utilities → core`.
   The package root (`project_action_hub/__init__.py`) may be imported by anything and imports nothing from the project.
 - `interfaces.console`, `interfaces.api` and `interfaces.web` never import each other.
+- The interfaces never use the task engine themselves, only through `tasks.py` ([Layers](../template/layers.md)).
 - Every top-level module belongs to a layer: a new one fails the test until it's added to `LAYERS`.
 - No relative imports.
 

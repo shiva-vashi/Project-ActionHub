@@ -42,6 +42,18 @@ class Day(StrEnum):
 
 WEEK = tuple(Day)
 
+# Every kind of schedule → the fields of Timing it needs. It takes no other.
+FIELDS: dict[str, tuple[str, ...]] = {
+    Every.HOURLY: ("minute",),
+    Every.DAILY: ("at",),
+    Every.WEEKLY: ("at", "days"),
+}
+
+
+def timing_fields(every: str) -> tuple[str, ...]:
+    """The fields of Timing that belong to `every`; none for a value that isn't an Every."""
+    return FIELDS.get(every, ())
+
 
 class Timing(BaseModel):
     """Hourly at `minute`, daily at `at`, or weekly on `days` at `at`. A field that doesn't belong is refused."""
@@ -62,11 +74,7 @@ class Timing(BaseModel):
 
     @model_validator(mode="after")
     def _fits(self) -> Self:
-        wanted = {
-            Every.HOURLY: ("minute",),
-            Every.DAILY: ("at",),
-            Every.WEEKLY: ("at", "days"),
-        }[self.every]
+        wanted = timing_fields(self.every)
         given = {"minute": self.minute is not None, "at": self.at is not None, "days": bool(self.days)}
         for name, there in given.items():
             if there != (name in wanted):

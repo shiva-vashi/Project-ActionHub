@@ -44,14 +44,13 @@ from project_action_hub.core.clock import Clock
 from project_action_hub.core.config import LoadedConfig, load_config
 from project_action_hub.core.config.loader import CONFIG_DIR_VARIABLE, DEFAULT_ENVIRONMENT, ENVIRONMENT_VARIABLE
 from project_action_hub.core.db import MigrationSource, database_path
-from project_action_hub.core.exceptions import AppError, ConfigError, OutputNotFoundError
+from project_action_hub.core.exceptions import AppError, ConfigError, InvalidRequestError, OutputNotFoundError
 from project_action_hub.core.logging import LogContext, configure_logging, configure_run_logging
 from project_action_hub.core.tasking import (
     EXIT_BUSY,
     AlongWith,
     Dispatcher,
     Engine,
-    InvalidRequestError,
     RunRecord,
     RunStatus,
     SubprocessLauncher,
@@ -72,11 +71,12 @@ from project_action_hub.ops.repo_tasks import (
     OutputStream,
     RepoRunProgress,
     RepoTaskParams,
+    is_repo_task,
     output_tail,
     output_text,
     run_repo_task,
 )
-from project_action_hub.ops.schedules import Day, Every, Schedule, ScheduleQueuer, SkipKind, Timing
+from project_action_hub.ops.schedules import Day, Every, Schedule, ScheduleQueuer, SkipKind, Timing, timing_fields
 from project_action_hub.services.files import TextTail
 from project_action_hub.services.repos import Repo, RepoCatalog, RepoTask
 
@@ -105,8 +105,10 @@ __all__ = [
     "child_command",
     "child_environment",
     "create_schedule",
+    "current_time",
     "delete_schedule",
     "get_schedule",
+    "is_repo_task",
     "last_repo_runs",
     "last_task_runs",
     "local_time",
@@ -124,6 +126,7 @@ __all__ = [
     "schedule_of",
     "schedules",
     "send_test_alerts",
+    "timing_fields",
     "wait_for",
     "worker_command",
     "worker_count",
@@ -300,7 +303,7 @@ def repo_output_text(app: App, run: RunRecord, stream: OutputStream) -> Iterator
 
 def _repo_run_dir(app: App, run: RunRecord) -> Path:
     """The run's output folder. It takes the stored run, so its path never comes from what a caller typed."""
-    if run.task != REPO_TASK:
+    if not is_repo_task(run):
         raise OutputNotFoundError(f"Run {run.run_id} isn't a repository task run, so it has no output files")
     return app.config.paths.output_dir / run.run_id
 
@@ -409,6 +412,12 @@ def schedule_of(run: RunRecord) -> int | None:
     """The ID of the schedule that queued the run, which may be deleted by now; None when something else did."""
     number = run.source.removeprefix(SCHEDULE_SOURCE)
     return int(number) if number != run.source and number.isdecimal() else None
+
+
+def current_time(app: App) -> datetime:
+    """Now, in this machine's local time, as schedules use it."""
+    clock = app.engine.clock
+    return clock.local(clock.now())
 
 
 def local_time(app: App, moment: str) -> datetime:

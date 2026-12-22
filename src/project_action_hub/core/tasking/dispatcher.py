@@ -41,7 +41,12 @@ HOUSEKEEPING_SECONDS = 3600.0
 STALE_LOCK_SECONDS = 86400.0
 RUN_LOCK_WAIT_SECONDS = 1.0  # for the lock of a run whose process is gone: others only look at it, for a moment
 
-type KillRecorded = Callable[..., KillReport]  # processes.kill_recorded, or a test's stand-in
+
+class KillRecorded(Protocol):
+    """processes.kill_recorded, or a test's stand-in."""
+
+    def __call__(self, path: Path, /, *, just_stopped: bool) -> KillReport:
+        """Kill the programs in the pids file `path`. `just_stopped`: the run's process was killed a moment ago."""
 
 
 class RunProcess(Protocol):
@@ -171,7 +176,7 @@ class Dispatcher:
         elif child.stop_reason == "timeout":
             message = f"Stopped after the {child.timeout:g} s timeout"
             if run.attempt < run.max_attempts:
-                delay = self.engine.config.settings.tasks.retry_backoff_seconds * 2 ** (run.attempt - 1)
+                delay = self.engine.config.settings.tasks.retry_delay_seconds(run.attempt)
                 store.requeue(run.run_id, delay_seconds=delay, error_code=ErrorCode.TIMEOUT, error_message=message)
             else:
                 store.finish(

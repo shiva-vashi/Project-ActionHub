@@ -1,6 +1,6 @@
 ---
 title: Adding an interface
-last_updated: 2026-12-21
+last_updated: 2026-12-22
 ---
 
 # Adding an interface
@@ -21,8 +21,9 @@ does the same thing: parse the request, call `tasks.py`, show the result.
   - `tasks.run_here`, `tasks.wait_for`, `tasks.run_worker` and `tasks.backup_database`.
 
   Types `tasks.py` exports (`tasks.Repo`, `tasks.RepoTask`, `tasks.RepoRunProgress`) and types and errors from
-  `core` (`RunRecord`, `AppError`, `LogContext`) are fine; `ops`, `services` and the engine's internals are not. A
-  new capability goes into `tasks.py` first, so every interface can use it.
+  `core` (`RunRecord`, `AppError`, `LogContext`) are fine; `ops`, `services` and the engine are not, and
+  `tests/unit/test_layers.py` fails when an interface uses `App.engine`. A new capability goes into `tasks.py` first,
+  so every interface can use it.
 - **Stay independent.** `interfaces.console`, `interfaces.api` and `interfaces.web` never import each other. What
   two of them share goes in a module directly under `interfaces/`, as `http.py` and `server_cli.py` do.
 - **Hold no task logic.** Tasks reach every interface through the registry: adding a task changes no interface.

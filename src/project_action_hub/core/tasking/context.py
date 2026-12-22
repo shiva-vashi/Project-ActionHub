@@ -17,15 +17,35 @@ from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import Protocol
 
+from project_action_hub.core.clock import Clock
 from project_action_hub.core.config import LoadedConfig
 from project_action_hub.core.exceptions import TaskCancelledError
 from project_action_hub.core.logging import Category, ErrorInfo, LogContext
 from project_action_hub.core.tasking.models import RunRecord, StepStatus
 
-if TYPE_CHECKING:
-    from project_action_hub.core.tasking.store import RunStore
+
+class RunTracker(Protocol):
+    """What a running task may ask or record about its run; RunStore provides it."""
+
+    def is_cancel_requested(self, run_id: str) -> bool:
+        """Whether the run was asked to cancel."""
+
+    def step_started(self, run_id: str, attempt: int, name: str) -> int:
+        """Record that a step started; returns its number within the run."""
+
+    def step_finished(  # noqa: PLR0913 - one keyword per column the caller sets
+        self,
+        run_id: str,
+        seq: int,
+        status: StepStatus,
+        *,
+        duration_ms: float,
+        error_code: str | None = None,
+        error_message: str | None = None,
+    ) -> None:
+        """Record how the step `seq` ended."""
 
 
 @dataclass(frozen=True)
@@ -34,16 +54,20 @@ class TaskContext:
     log: LogContext
     config: LoadedConfig
     output_dir: Path  # <output_dir>/<run_id>: created before the task starts
-    store: RunStore
+    tracker: RunTracker
+    clock: Clock
     pids_file: Path | None = None  # where a program the task starts keeps its process ID (see core.processes)
 
     @property
     def dry_run(self) -> bool:
         return self.run.dry_run
 
+    def is_cancel_requested(self) -> bool:
+        return self.tracker.is_cancel_requested(self.run.run_id)
+
     def check_cancelled(self) -> None:
         """Raise TaskCancelledError when the run was asked to cancel."""
-        if self.store.is_cancel_requested(self.run.run_id):
+        if self.is_cancel_requested():
             raise TaskCancelledError(f"Run {self.run.run_id} was cancelled")
 
     @contextmanager
@@ -51,7 +75,7 @@ class TaskContext:
         """Run one step: checks for cancellation, records it in task_steps, and logs it as a timed span.
         Yields the step's log context, to pass to everything the step calls."""
         self.check_cancelled()
-        seq = self.store.step_started(self.run.run_id, self.run.attempt, name)
+        seq = self.tracker.step_started(self.run.run_id, self.run.attempt, name)
         started = time.perf_counter()
 
         def elapsed() -> float:
@@ -61,13 +85,13 @@ class TaskContext:
             with self.log.child(step=name).span(f"step.{name}", Category.STEP) as span:
                 yield span
         except TaskCancelledError:
-            self.store.step_finished(
+            self.tracker.step_finished(
                 self.run.run_id, seq, StepStatus.CANCELLED, duration_ms=elapsed(), error_code="cancelled"
             )
             raise
         except BaseException as exc:
             info = ErrorInfo.from_exception(exc, with_stack=False)
-            self.store.step_finished(
+            self.tracker.step_finished(
                 self.run.run_id,
                 seq,
                 StepStatus.FAILED,
@@ -76,7 +100,7 @@ class TaskContext:
                 error_message=info.message,
             )
             raise
-        self.store.step_finished(self.run.run_id, seq, StepStatus.SUCCEEDED, duration_ms=elapsed())
+        self.tracker.step_finished(self.run.run_id, seq, StepStatus.SUCCEEDED, duration_ms=elapsed())
 
 
 type Step = tuple[str, Callable[[TaskContext, LogContext], None]]

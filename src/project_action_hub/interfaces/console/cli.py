@@ -246,7 +246,7 @@ def _see_through(app: tasks.App, run_id: str, *, now: bool, timeout: float | Non
                 " it stays queued for a worker"
             )
             return code
-        record = app.engine.store.get(run_id)
+        record = app.queue.get(run_id)
     else:
         record = tasks.wait_for(app, run_id, timeout=timeout)
         if not record.finished:

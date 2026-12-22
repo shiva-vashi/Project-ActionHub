@@ -58,6 +58,10 @@ class TasksSettings(Section):
     cancel_grace_seconds: float = Field(ge=0)  # a running run asked to cancel is stopped after this
     history_keep_days: int = Field(ge=1)  # finished runs are deleted after this
 
+    def retry_delay_seconds(self, attempt: int) -> float:
+        """How long a run waits to start again after its attempt number `attempt`, counted from 1, failed."""
+        return float(self.retry_backoff_seconds * 2 ** (attempt - 1))
+
 
 class ServerSettings(Section):
     """The API and web UI servers. Both bind `host`; a host other than loopback needs `api_token` for the API, and

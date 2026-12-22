@@ -71,6 +71,18 @@ class RepoRunProgress:
         return f"{self.done}/{self.total} done" if self.total is not None else f"{self.done} done"
 
 
+def is_repo_task(run: RunRecord) -> bool:
+    """Whether the run is a repository task's: IS_REPO_TASK, for a run already read."""
+    return run.task == REPO_TASK
+
+
+def run_title(run: RunRecord) -> str:
+    """What the run ran: the repository and its task, or the app's own task with its scope."""
+    if is_repo_task(run):
+        return f"{run.params.get('repo', '?')} {run.params.get('task', '?')}"
+    return f"{run.task} {run.scope}".rstrip()
+
+
 class RepoRunStore:
     def __init__(self, path: Path, clock: Clock) -> None:
         self.path = path

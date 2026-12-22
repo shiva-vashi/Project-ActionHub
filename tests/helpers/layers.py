@@ -3,6 +3,9 @@
 Imports only point down LAYERS: a module may import from its own layer or any layer below it, never above.
 The packages in INDEPENDENT never import each other. Every top-level module of the package must belong to a
 layer, so a new one can't slip past the rules. Relative imports are refused, as ruff refuses them.
+
+The interfaces reach the task engine only through tasks.py: they read no attribute called `engine`, and import nothing
+from ENGINE but ENGINE_TYPES.
 """
 
 import ast
@@ -32,6 +35,13 @@ INDEPENDENT: tuple[str, ...] = (
     "interfaces.web",
 )
 
+# The task engine, relative to PACKAGE, and what an interface may import from it: what a run looks like.
+ENGINE = "core.tasking"
+ENGINE_TYPES = frozenset(
+    {"EXIT_BUSY", "EXIT_CANCELLED", "EXIT_CRASHED", "EXIT_FAILED", "EXIT_OK"}
+    | {"RunRecord", "RunStatus", "StepRecord", "StepStatus"}
+)
+
 # The package root (project_action_hub/__init__.py) belongs to no layer: anything may import it, and it may import
 # nothing from the project.
 ROOT = ""
@@ -43,9 +53,10 @@ class Violation:
     imported: str
     line: int
     reason: str
+    verb: str = "imports"
 
     def __str__(self) -> str:
-        return f"{self.importer}:{self.line} imports {self.imported}: {self.reason}"
+        return f"{self.importer}:{self.line} {self.verb} {self.imported}: {self.reason}"
 
 
 def check(src_root: Path, package: str = PACKAGE) -> list[Violation]:
@@ -64,6 +75,9 @@ def check(src_root: Path, package: str = PACKAGE) -> list[Violation]:
             reason = rule_broken(importer, importer_layer, imported, package)
             if reason:
                 violations.append(Violation(importer, imported, line, reason))
+        if importer_layer == "interfaces":
+            reason = "interfaces may not use the task engine: call tasks.py or the App's queue"
+            violations += [Violation(importer, used, line, reason, "uses") for used, line in engine_uses(tree, package)]
     return violations
 
 
@@ -107,6 +121,26 @@ def project_imports(tree: ast.AST, known: set[str], package: str) -> Iterator[tu
                     # `from project_action_hub import ops` imports the submodule project_action_hub.ops.
                     candidate = f"{node.module}.{alias.name}"
                     yield (candidate if candidate in known else node.module), node.lineno
+
+
+def engine_uses(tree: ast.AST, package: str) -> Iterator[tuple[str, int]]:
+    """(what, line) for every `<something>.engine`, and every import from the task engine but ENGINE_TYPES."""
+    engine = f"{package}.{ENGINE}"
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute) and node.attr == "engine":
+            yield ast.unparse(node), node.lineno
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                if is_project(alias.name, engine):
+                    yield alias.name, node.lineno
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            if node.module.startswith(engine + "."):
+                yield node.module, node.lineno
+                continue
+            for alias in node.names:
+                used = f"{node.module}.{alias.name}"
+                if is_project(used, engine) and not (node.module == engine and alias.name in ENGINE_TYPES):
+                    yield used, node.lineno
 
 
 def module_name(path: Path, src_root: Path) -> str:

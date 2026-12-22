@@ -1,7 +1,6 @@
 """Composition root: the one place that builds services from config and hands them to ops."""
 
 import os
-from dataclasses import dataclass
 from pathlib import Path
 
 from project_action_hub.core.clock import Clock, SystemClock
@@ -11,27 +10,17 @@ from project_action_hub.core.db import database_path
 from project_action_hub.core.logging import LogContext
 from project_action_hub.core.tasking import AlertOutbox, TaskContext
 from project_action_hub.core.tasking.engine import LOCKS_DIR
-from project_action_hub.ops.alerts import AlertDelivery
-from project_action_hub.ops.repo_tasks import RepoRunStore, RepoRunTools
+from project_action_hub.ops.alerts import AlertDelivery, WebhookSender
+from project_action_hub.ops.repo_tasks import RepoRunStore, RepoRunTools, run_title
 from project_action_hub.ops.schedules import ScheduleStore
 from project_action_hub.services.commands import ProcessRunner
-from project_action_hub.services.files import LocalFiles
 from project_action_hub.services.repos import RepoCatalog, load_validator, read_snapshot
-from project_action_hub.services.webhooks import HttpWebhookSender, WebhookSender
+from project_action_hub.services.webhooks import HttpWebhookSender
 
 MANIFESTS_DIR = "manifests"  # <metadata_dir>/manifests: the catalog's copy of each usable manifest
 REPO_LOCKS_DIR = "repos"  # <metadata_dir>/locks/repos: each repository's run lock
 COMMAND_POLL_SECONDS = 0.2
 WEBHOOK_TIMEOUT_SECONDS = 10.0
-
-
-@dataclass(frozen=True)
-class Services:
-    files: LocalFiles
-
-
-def build_services(config: LoadedConfig) -> Services:
-    return Services(files=LocalFiles(config.paths.input_dir))
 
 
 def contract_dir(config: LoadedConfig) -> Path:
@@ -64,7 +53,7 @@ def build_repo_run_tools(ctx: TaskContext, repo: str) -> RepoRunTools:
         snapshot=read_snapshot(manifest_snapshot_dir(config), repo),
         contract=load_validator(contract_dir(config)),
         runner=ProcessRunner(poll_seconds=COMMAND_POLL_SECONDS),
-        store=RepoRunStore(database_path(config.paths.metadata_dir), ctx.store.clock),
+        store=RepoRunStore(database_path(config.paths.metadata_dir), ctx.clock),
         locks_dir=config.paths.metadata_dir / LOCKS_DIR / REPO_LOCKS_DIR,
         timeout_seconds=config.settings.tasks.timeout_seconds,
         environ=dict(os.environ),
@@ -81,5 +70,6 @@ def build_alert_delivery(config: LoadedConfig, *, log: LogContext, clock: Clock 
         outbox=AlertOutbox(database_path(config.paths.metadata_dir), clock or SystemClock()),
         settings=config.settings.alerts,
         sender=build_webhook_sender(),
+        title_of=run_title,
         log=log,
     )

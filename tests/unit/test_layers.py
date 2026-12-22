@@ -2,6 +2,8 @@
 
 from pathlib import Path
 
+import pytest
+
 from helpers.layers import check
 
 SRC = Path(__file__).resolve().parents[2] / "src"
@@ -165,6 +167,51 @@ def test_check_package_root_imports_project_module_reports_it(tmp_path: Path) ->
 def test_check_third_party_and_stdlib_imports_are_ignored(tmp_path: Path) -> None:
     # Arrange
     src = package(tmp_path, **{"core.x": "import json\nfrom pathlib import Path\nimport pydantic\n"})
+
+    # Act
+    violations = check(src)
+
+    # Assert
+    assert violations == []
+
+
+@pytest.mark.parametrize(
+    ("code", "used"),
+    [
+        ("def show(app, run_id):\n    return app.engine.store.get(run_id)\n", "app.engine"),
+        ("class Pages:\n    def now(self):\n        return self.app.engine.clock.now()\n", "self.app.engine"),
+        ("import json\nfrom project_action_hub.core.tasking import Engine\n", "project_action_hub.core.tasking.Engine"),
+        ("\nfrom project_action_hub.core.tasking.store import RunStore\n", "project_action_hub.core.tasking.store"),
+        ("\nfrom project_action_hub.core import tasking\n", "project_action_hub.core.tasking"),
+        ("\nimport project_action_hub.core.tasking\n", "project_action_hub.core.tasking"),
+    ],
+)
+def test_check_interface_uses_the_engine_reports_it(tmp_path: Path, code: str, used: str) -> None:
+    # Arrange
+    tasking = {"core.tasking.__init__": "", "core.tasking.store": ""}
+    src = package(tmp_path, **tasking, **{"interfaces.web.app": code})
+
+    # Act
+    violations = check(src)
+
+    # Assert
+    line = 3 if "class" in code else 2
+    assert [(v.importer, v.imported, v.line) for v in violations] == [
+        ("project_action_hub.interfaces.web.app", used, line)
+    ]
+    assert "interfaces may not use the task engine" in violations[0].reason
+
+
+def test_check_interface_reads_run_types_or_tasks_uses_the_engine_allows_it(tmp_path: Path) -> None:
+    # Arrange
+    src = package(
+        tmp_path,
+        **{
+            "core.tasking.__init__": "",
+            "interfaces.web.app": "from project_action_hub.core.tasking import EXIT_OK, RunRecord, StepRecord\n",
+            "tasks": "from project_action_hub.core.tasking import Engine\ndef get(app):\n    return app.engine.store\n",
+        },
+    )
 
     # Act
     violations = check(src)

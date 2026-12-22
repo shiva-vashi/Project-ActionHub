@@ -18,6 +18,7 @@ from project_action_hub.core.config import ServerSettings
 from project_action_hub.core.exceptions import (
     AppError,
     ConfigError,
+    InvalidRequestError,
     InvalidRunStateError,
     OutputNotFoundError,
     RepoCatalogError,
@@ -27,7 +28,6 @@ from project_action_hub.core.exceptions import (
     UnknownTaskError,
 )
 from project_action_hub.core.logging import Category, LogContext, Outcome
-from project_action_hub.core.tasking import InvalidRequestError
 
 TRACKING_HEADER = "X-Tracking-ID"
 INCOMING_HEADERS = ("x-tracking-id", "x-request-id")

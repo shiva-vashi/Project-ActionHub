@@ -12,9 +12,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
-from project_action_hub.core.config import AlertsSettings
 from project_action_hub.core.tasking import RunRecord, RunStatus
-from project_action_hub.ops.repo_tasks import REPO_TASK
 
 EXCERPT_MAX = 700  # characters: a repository run's error, which quotes up to 500 of standard error, fits
 NAME_MAX = 100
@@ -32,20 +30,20 @@ class AlertMessage:
     good_news: bool = False
 
 
-def run_message(run: RunRecord, settings: AlertsSettings) -> AlertMessage:
-    """The alert for a run that ended."""
+def run_message(run: RunRecord, title: str, *, error_excerpt: bool, base_url: str) -> AlertMessage:
+    """The alert for a run that ended. `title` says what it ran; `base_url` is the web UI's address, "" for no link."""
     error = f" ({run.error_code})" if run.error_code else ""
     dry_run = " (dry run)" if run.dry_run else ""
     return AlertMessage(
-        title=f"{_subject(run)}{dry_run} {run.status.value}",
+        title=f"{clean(title, NAME_MAX)}{dry_run} {run.status.value}",
         facts=(
             ("Status", clean(f"{run.status.value}{error}", NAME_MAX)),
             ("Started", _when(run.started_at)),
             ("Duration", _duration(run.started_at, run.finished_at)),
             ("Run ID", run.run_id),
         ),
-        excerpt=clean(run.error_message or "", EXCERPT_MAX, lines=True) if settings.error_excerpt else "",
-        link=f"{settings.base_url.rstrip('/')}/runs/{run.run_id}" if settings.base_url else "",
+        excerpt=clean(run.error_message or "", EXCERPT_MAX, lines=True) if error_excerpt else "",
+        link=f"{base_url.rstrip('/')}/runs/{run.run_id}" if base_url else "",
         good_news=run.status is RunStatus.SUCCEEDED,
     )
 
@@ -94,15 +92,6 @@ def clean(text: str, limit: int, *, lines: bool = False) -> str:
         text = " ".join(text.split())
     text = "".join(char for char in text if char == "\n" or unicodedata.category(char)[0] != "C").strip()
     return text if len(text) <= limit else text[: limit - 1] + "…"
-
-
-def _subject(run: RunRecord) -> str:
-    """The repository and its task, or the app's own task with its scope."""
-    if run.task == REPO_TASK:
-        name = f"{run.params.get('repo', '?')} {run.params.get('task', '?')}"
-    else:
-        name = f"{run.task} {run.scope}"
-    return clean(name, NAME_MAX)
 
 
 def _when(iso: str | None) -> str:

@@ -24,6 +24,7 @@ from project_action_hub.core.tasking import AlertOutbox, Dispatcher, Engine, Run
 from project_action_hub.core.tasking.alerts import MAX_TRIES, RETRY_SECONDS
 from project_action_hub.ops.alerts import AlertDelivery, AlertMessage, run_message, send_test, webhook_body
 from project_action_hub.ops.alerts.message import EXCERPT_MAX
+from project_action_hub.ops.repo_tasks import run_title
 
 LOG = LogContext.start("trk-alerts")
 
@@ -37,7 +38,8 @@ def engine_with(tmp_path: Path, *services: str, **settings: object) -> tuple[Eng
 
 def delivery(engine: Engine, sender: Any) -> AlertDelivery:
     outbox = AlertOutbox(engine.store.path, engine.clock)
-    return AlertDelivery(outbox=outbox, settings=engine.config.settings.alerts, sender=sender, log=LOG)
+    settings = engine.config.settings.alerts
+    return AlertDelivery(outbox=outbox, settings=settings, sender=sender, title_of=run_title, log=LOG)
 
 
 def failed_run(engine: Engine, clock: FakeClock, *, error: str = "boom", seconds: float = 65) -> RunRecord:
@@ -45,6 +47,12 @@ def failed_run(engine: Engine, clock: FakeClock, *, error: str = "boom", seconds
     clock.advance(seconds)
     engine.store.finish(run.run_id, RunStatus.FAILED, error_code="unknown", error_message=error)
     return engine.store.get(run.run_id)
+
+
+def message_of(engine: Engine, run: RunRecord) -> AlertMessage:
+    """The run's message with the engine's settings, titled as the app titles it."""
+    settings = engine.config.settings.alerts
+    return run_message(run, run_title(run), error_excerpt=settings.error_excerpt, base_url=settings.base_url)
 
 
 def waiting(engine: Engine) -> int:
@@ -66,7 +74,7 @@ def test_run_message_repository_run_names_what_ran_and_how_it_ended(tmp_path: Pa
     )
 
     # Act
-    message = run_message(run, engine.config.settings.alerts)
+    message = message_of(engine, run)
 
     # Assert: no inputs, and no error text unless it's turned on
     assert message == AlertMessage(
@@ -83,7 +91,7 @@ def test_run_message_repository_run_names_what_ran_and_how_it_ended(tmp_path: Pa
 @pytest.mark.parametrize(("seconds", "text"), [(0.2, "0 s"), (59, "59 s"), (60, "1 min 0 s"), (3600, "1 h 0 min")])
 def test_run_message_duration_reads_naturally(tmp_path: Path, seconds: float, text: str) -> None:
     engine, clock = engine_with(tmp_path, "discord")
-    message = run_message(failed_run(engine, clock, seconds=seconds), engine.config.settings.alerts)
+    message = message_of(engine, failed_run(engine, clock, seconds=seconds))
     assert dict(message.facts)["Duration"] == text
 
 
@@ -93,7 +101,7 @@ def test_run_message_dry_run_and_unknown_times_are_said(tmp_path: Path) -> None:
     run = replace(failed_run(engine, clock), dry_run=True, started_at=None, scope="north")
 
     # Act
-    message = run_message(run, engine.config.settings.alerts)
+    message = message_of(engine, run)
 
     # Assert
     assert message.title == "echo north (dry run) failed"
@@ -107,7 +115,7 @@ def test_run_message_base_url_adds_a_link_to_the_run(tmp_path: Path, base_url: s
     run = failed_run(engine, clock)
 
     # Act
-    message = run_message(run, engine.config.settings.alerts)
+    message = message_of(engine, run)
 
     # Assert
     assert message.link == f"http://127.0.0.1:8001/runs/{run.run_id}"
@@ -121,12 +129,24 @@ def test_run_message_excerpt_when_on_is_cleaned_and_cut(tmp_path: Path) -> None:
     run = failed_run(engine, clock, error="\x1b[31mline 1\x1b[0m\r\nline\x00 2\u202e\t" + "x" * 5000)
 
     # Act
-    excerpt = run_message(run, engine.config.settings.alerts).excerpt
+    excerpt = message_of(engine, run).excerpt
 
     # Assert
     assert excerpt.startswith("line 1\nline 2 xxx")
     assert excerpt.endswith("x…")
     assert len(excerpt) == EXCERPT_MAX
+
+
+def test_run_message_title_is_cleaned_and_cut(tmp_path: Path) -> None:
+    # Arrange
+    engine, clock = engine_with(tmp_path, "discord")
+    run = failed_run(engine, clock)
+
+    # Act
+    title = run_message(run, "\x1b[31mred\x1b[0m\n" + "x" * 200, error_excerpt=False, base_url="").title
+
+    # Assert
+    assert title == "red " + "x" * 95 + "… failed"
 
 
 def test_discord_body_untrusted_text_mentions_nobody_and_stays_in_its_code_block() -> None:

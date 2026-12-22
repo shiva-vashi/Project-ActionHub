@@ -15,9 +15,14 @@ from helpers.app import dead_run, make_app, make_config_dir, running_worker, wri
 from helpers.engine import build_registry
 from helpers.repos import onboard_tool_repo, repo_entry, write_contract_dir, write_repo, write_tool_repo
 from project_action_hub import bootstrap, tasks
-from project_action_hub.core.exceptions import OutputNotFoundError, RepoNotFoundError, UnknownTaskError
+from project_action_hub.core.exceptions import (
+    InvalidRequestError,
+    OutputNotFoundError,
+    RepoNotFoundError,
+    UnknownTaskError,
+)
 from project_action_hub.core.logging import LogContext, shutdown_logging
-from project_action_hub.core.tasking import EXIT_BUSY, EXIT_OK, InvalidRequestError, RunStatus
+from project_action_hub.core.tasking import EXIT_BUSY, EXIT_OK, RunStatus
 from project_action_hub.core.tasking.locks import FileLock, release_all
 
 CTX = LogContext.start("trk-tasks")

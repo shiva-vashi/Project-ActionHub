@@ -1,6 +1,6 @@
 ---
 title: Layers
-last_updated: 2026-12-21
+last_updated: 2026-12-22
 ---
 
 # Layers
@@ -29,6 +29,12 @@ never one above.
 `interfaces.console`, `interfaces.api` and `interfaces.web` never import each other, so any one can be removed or
 replaced alone. Code two of them share lives directly under `interfaces/`.
 
+## Interfaces and the task engine
+
+Interfaces leave the task engine (`core/tasking/`) to `tasks.py`: they use its calls and `App.queue`, never
+`App.engine`. From `core.tasking` they may import only what describes a run: `RunRecord`, `RunStatus`, `StepRecord`,
+`StepStatus` and the `EXIT_*` codes.
+
 ## How it's enforced
 
 `tests/unit/test_layers.py` runs with the other tests (and so in CI). It parses every module under
@@ -36,8 +42,9 @@ replaced alone. Code two of them share lives directly under `interfaces/`.
 
 - an import points up a layer, or between two independent interfaces;
 - a top-level module or package belongs to no layer (add it to `LAYERS`);
-- an import is relative.
+- an import is relative;
+- a module under `interfaces/` reads an attribute called `engine`, or imports anything else from `core.tasking`.
 
-The rules are data in `tests/helpers/layers.py`: `LAYERS` (highest first) and `INDEPENDENT`. A new top-level layer
-or a new interface is added there. Run the test alone with
+The rules are data in `tests/helpers/layers.py`: `LAYERS` (highest first), `INDEPENDENT` and `ENGINE_TYPES`. A new
+top-level layer or a new interface is added there. Run the test alone with
 `uv run python -m pytest tests/unit/test_layers.py`.

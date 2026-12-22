@@ -17,9 +17,14 @@ from helpers.engine import claim
 from helpers.repos import onboard_tool_repo, tool_manifest, write_repo
 from project_action_hub import tasks
 from project_action_hub.core.db import connect
-from project_action_hub.core.exceptions import RepoNotFoundError, ScheduleNotFoundError, UnknownTaskError
+from project_action_hub.core.exceptions import (
+    InvalidRequestError,
+    RepoNotFoundError,
+    ScheduleNotFoundError,
+    UnknownTaskError,
+)
 from project_action_hub.core.logging import LogContext
-from project_action_hub.core.tasking import InvalidRequestError, RunRecord, RunStatus
+from project_action_hub.core.tasking import RunRecord, RunStatus
 from project_action_hub.ops.schedules import CATCH_UP, ScheduleQueuer
 from project_action_hub.tasks import SkipKind, Timing
 
@@ -74,6 +79,17 @@ def change_manifest(tmp_path: Path, **make_fields: object) -> None:
     document = tool_manifest()
     document["tasks"][0].update(make_fields)
     write_repo(tmp_path / "repos" / "Tool-Repo", document)
+
+
+def test_current_time_is_the_clocks_moment_in_local_time(tmp_path: Path) -> None:
+    # Arrange
+    clock = FakeClock(datetime(2026, 12, 12, 10, tzinfo=UTC), NEW_YORK)
+
+    # Act
+    now = tasks.current_time(make_app(tmp_path, clock=clock))
+
+    # Assert
+    assert now.isoformat() == "2026-12-12T05:00:00-05:00"
 
 
 # Queueing what's due

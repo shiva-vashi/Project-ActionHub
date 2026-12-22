@@ -16,7 +16,6 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Protocol
 
 from project_action_hub.core.processes import forget_pid, kill_process_tree, record_pid
 
@@ -43,11 +42,6 @@ class Command:
 class CommandResult:
     exit_code: int
     stopped: str | None = None  # the reason `watch` gave when the program was killed
-
-
-class CommandRunner(Protocol):
-    def run(self, command: Command, watch: Watch) -> CommandResult:
-        """Run `command` to its end, or until `watch` returns a reason to stop it."""
 
 
 @dataclass(frozen=True)

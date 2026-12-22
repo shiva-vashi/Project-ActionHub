@@ -1,9 +1,4 @@
-"""Reading files on this machine: LocalFiles for the input files of one folder, and read_tail() and stream_text() for
-text files of any size, which may still be growing.
-
-Swap LocalFiles for another source (a share, a bucket) by writing a class with the same methods; the ops feature only
-depends on its own FileSource protocol.
-"""
+"""Reading text files of any size on this machine, which may still be growing: read_tail() and stream_text()."""
 
 import codecs
 import os
@@ -16,25 +11,6 @@ from typing import BinaryIO
 CHUNK_BYTES = 64 * 1024  # how much of a file stream_text() reads at a time
 LINE_BREAK = re.compile(rb"\r\n|\r|\n")
 CONTINUATION_BYTES = bytes(range(0x80, 0xC0))  # UTF-8: every byte of a character after its first
-
-
-class LocalFiles:
-    def __init__(self, root: Path) -> None:
-        self.root = root
-
-    def find(self, pattern: str) -> list[str]:
-        """Files under the root matching the glob `pattern`, as sorted paths relative to the root (with /)."""
-        root = self.root.resolve()
-        found = (path for path in root.glob(pattern) if path.is_file() and path.resolve().is_relative_to(root))
-        return sorted(path.relative_to(root).as_posix() for path in found)
-
-    def read_text(self, relative: str) -> str:
-        """The file's text. Refuses a path outside the root."""
-        root = self.root.resolve()
-        path = (root / relative).resolve()
-        if not path.is_relative_to(root):
-            raise ValueError(f"{relative!r} is outside {root}")
-        return path.read_text(encoding="utf-8")
 
 
 @dataclass(frozen=True)

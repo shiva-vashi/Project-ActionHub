@@ -1,6 +1,7 @@
 """Tests for the schedules in the web UI, the API and the console: the same schedules, by the same rules."""
 
 import json
+import re
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -71,6 +72,7 @@ def test_new_form_creates_a_schedule_and_opens_it(app: tasks.App) -> None:
 
     # Assert
     assert 'name="input.count"' in shown.text
+    assert re.findall(r'data-for="(.*?)"', shown.text) == ["hourly", "weekly", "daily weekly"]
     [state] = tasks.schedules(app)
     schedule = state.schedule
     assert (created.status_code, created.headers["location"]) == (303, f"/schedules/{schedule.schedule_id}")

@@ -10,9 +10,11 @@ from pydantic import BaseModel
 from helpers.clock import FakeClock
 from helpers.config import base_config, write_config_dir
 from project_action_hub.core.config import load_config
+from project_action_hub.core.db import database_path
 from project_action_hub.core.exceptions import TaskCancelledError
 from project_action_hub.core.logging import LogContext
 from project_action_hub.core.tasking import Engine, RunRecord, TaskContext, TaskQueue, TaskRegistry, open_engine
+from project_action_hub.core.tasking.store import RunStore
 
 
 class EchoParams(BaseModel):
@@ -60,7 +62,8 @@ def build_registry() -> TaskRegistry:
     @tasks.task("cancel-me", help="Cancel itself between steps")
     def cancel_me(ctx: TaskContext, params: BaseModel) -> None:
         with ctx.step("first"):
-            ctx.store.request_cancel(ctx.run.run_id)
+            store = RunStore(database_path(ctx.config.paths.metadata_dir), ctx.clock)  # as another process would
+            store.request_cancel(ctx.run.run_id)
         with ctx.step("never"):  # pragma: no cover - the step check stops the run first
             pass
 

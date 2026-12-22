@@ -16,6 +16,16 @@ SECRETS_SOURCE = "configs/secrets.json"
 VARIABLE_SOURCE = "env APP__SERVER__API_TOKEN"
 
 
+@pytest.mark.parametrize(("attempt", "seconds"), [(1, 1.5), (2, 3), (3, 6), (4, 12)])
+def test_retry_delay_seconds_doubles_with_each_attempt(tmp_path: Path, attempt: int, seconds: float) -> None:
+    # Arrange
+    environ = {"APP__TASKS__RETRY_BACKOFF_SECONDS": "1.5"}
+    settings = load_config(config_dir=write_config_dir(tmp_path), environ=environ).settings.tasks
+
+    # Act / Assert
+    assert settings.retry_delay_seconds(attempt) == seconds
+
+
 def test_load_config_base_only_returns_base_values(tmp_path: Path) -> None:
     # Arrange
     folder = write_config_dir(tmp_path)

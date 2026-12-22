@@ -10,7 +10,7 @@ import urllib.error
 import urllib.request
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any, Protocol
+from typing import Any
 
 from project_action_hub.core.exceptions import AppError
 
@@ -19,11 +19,6 @@ USER_AGENT = "ActionHub-alerts/1.0"  # Discord refuses Python's default one
 
 class WebhookError(AppError):
     """The message wasn't accepted, or nothing tells whether it was."""
-
-
-class WebhookSender(Protocol):
-    def post(self, url: str, message: Mapping[str, Any]) -> None:
-        """Post `message` as JSON. Raises WebhookError unless the service accepted it."""
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):

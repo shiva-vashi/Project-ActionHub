@@ -7,16 +7,22 @@ times; it never touches the run. No log line holds a webhook's URL.
 
 import sqlite3
 import threading
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+from typing import Any, Protocol
 
 from pydantic import SecretStr
 
 from project_action_hub.core.config import AlertsSettings
 from project_action_hub.core.logging import LogContext
-from project_action_hub.core.tasking import AlertOutbox, RunAlert
+from project_action_hub.core.tasking import AlertOutbox, RunAlert, RunRecord
 from project_action_hub.ops.alerts.message import AlertMessage, run_message, webhook_body
-from project_action_hub.services.webhooks import WebhookError, WebhookSender
+from project_action_hub.services.webhooks import WebhookError
+
+
+class WebhookSender(Protocol):
+    def post(self, url: str, message: Mapping[str, Any]) -> None:
+        """Post `message` as JSON. Raises WebhookError unless the service accepted it."""
 
 
 @dataclass
@@ -24,6 +30,7 @@ class AlertDelivery:
     outbox: AlertOutbox
     settings: AlertsSettings
     sender: WebhookSender
+    title_of: Callable[[RunRecord], str]  # what a run ran, in a message's title
     log: LogContext
     _stopping: threading.Event = field(default_factory=threading.Event)
     _thread: threading.Thread | None = None
@@ -64,8 +71,11 @@ class AlertDelivery:
     def _send(self, alert: RunAlert, url: SecretStr) -> None:
         run, service = alert.run, alert.service
         log = self.log.child(run_id=run.run_id, task=run.task, tracking_id=run.tracking_id)
+        message = run_message(
+            run, self.title_of(run), error_excerpt=self.settings.error_excerpt, base_url=self.settings.base_url
+        )
         try:
-            self.sender.post(url.get_secret_value(), webhook_body(service, run_message(run, self.settings)))
+            self.sender.post(url.get_secret_value(), webhook_body(service, message))
         except WebhookError as exc:
             if self.outbox.failed(alert):
                 log.warning(f"The {service} alert wasn't sent (try {alert.tries}): {exc}; trying later", "alert.retry")

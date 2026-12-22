@@ -17,7 +17,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from project_action_hub.core.tasking import InvalidRequestError
+from project_action_hub.core.exceptions import InvalidRequestError
 
 TEXT, NUMBER, CHECKBOX, SELECT, LINES = "text", "number", "checkbox", "select", "lines"
 TRUE = "true"

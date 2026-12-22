@@ -139,9 +139,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - A repository task's timeout counts from its command's start, not from before the wait for the repository's run lock,
   and the error of a run it stopped says which limit applied
   ([Task contract](docs/reference/task-contract.md#running-a-repository-task)).
+- The layer check also fails when an interface uses the task engine directly instead of through `tasks.py`
+  ([Layers](docs/template/layers.md#interfaces-and-the-task-engine)).
+- A task's context no longer holds the whole run store: `ctx.store` is gone. Tasks have `ctx.is_cancel_requested()` and
+  `ctx.clock` instead ([Adding a task](docs/template/adding-a-task.md)).
 
 ### Removed
 
+- `Services` and `build_services` in `bootstrap.py` and `LocalFiles` in `services/files.py`, which nothing used since
+  the example task went. The `paths.input_dir` setting stays.
 - The template's `word-count` example task, with its `ops/reports/` feature and `utilities/text.py`: ActionHub's
   only task is now `repo-task`, so the task lists show only the onboarded repositories' tasks
   ([Tasks](docs/operations/tasks.md)). Tests queue a test-only `greet` task instead.

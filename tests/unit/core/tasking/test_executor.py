@@ -244,7 +244,12 @@ def test_run_steps_runs_each_step_in_order(tmp_path: Path) -> None:
     run = claim(engine, submit(engine, "echo", {"text": "x"}))
     seen: list[str] = []
     ctx = TaskContext(
-        run=run, log=LogContext.start("trk-steps"), config=engine.config, output_dir=tmp_path, store=engine.store
+        run=run,
+        log=LogContext.start("trk-steps"),
+        config=engine.config,
+        output_dir=tmp_path,
+        tracker=engine.store,
+        clock=engine.clock,
     )
 
     # Act
