@@ -1,6 +1,6 @@
 ---
 title: Updating from the template
-last_updated: 2026-12-12
+last_updated: 2026-12-22
 ---
 
 # Updating from the template
@@ -66,7 +66,7 @@ git pathspec: a folder name covers everything in it, and `*` also matches `/`.
 | `README.md`, `CHANGELOG.md`, `LICENSE`, `.github/CODEOWNERS`, `.github/template.json` | the project's description, history, licence, owners and names |
 | `pyproject.toml`, `uv.lock` | the project's dependencies; tooling changes are ported by hand |
 | `configs/config.*.json`, `configs/scopes`, `configs/secrets.template.json` | the project's settings and secret keys (`config.json`, which lists every key, is synced) |
-| `src/*/bootstrap.py`, `src/*/tasks.py`, `src/*/ops/*`, `src/*/services/*`, `src/*/utilities/*`, `src/*/resources/*` | the project's features and wiring |
+| `src/*/bootstrap.py`, `src/*/tasks.py`, `src/*/ops/*`, `src/*/services/*`, `src/*/utilities/*`, `src/*/resources/*` | the project's features and wiring. `src/*/tasks.py` keeps the template's single file out; the template has no `tasks/`, so the sync leaves ActionHub's package alone |
 | `tests/unit/ops`, `tests/unit/test_tasks.py`, `iac` | the project's tests and infrastructure |
 
 Everything else is shared and synced: `core/`, `interfaces/`, `main.py`, the shared tests, `docs/`, `scripts/`,

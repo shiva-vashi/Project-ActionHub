@@ -2,7 +2,7 @@
 
 It checks a request against the task's declaration (inputs, scope, dry run) before anything is stored, so the
 console, the API and the web UI refuse the same mistakes with the same messages. An internal task is queued only
-through its own call in tasks.py (allow_internal=True), which checks what the declaration can't.
+through its own call in tasks/ (allow_internal=True), which checks what the declaration can't.
 """
 
 from collections.abc import Collection, Mapping, Sequence

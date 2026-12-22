@@ -85,7 +85,7 @@ schema's version, `1`), `log.level` (`debug`, `info`, `warning` or `error`: `CRI
 | `unknown` | no | anything else |
 
 A project adds its own codes with `CLASSIFIER.register(...)` (`project_action_hub.core.logging`); registered rules are
-asked before the built-in ones. The `repo_*` codes come from `RepoRunError`, registered by `tasks.py`; see
+asked before the built-in ones. The `repo_*` codes come from `RepoRunError`, registered by `ops/repo_tasks/`; see
 [Task contract](../reference/task-contract.md#running-a-repository-task).
 
 ## Finding a request's logs

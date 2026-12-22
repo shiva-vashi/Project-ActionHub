@@ -1,7 +1,7 @@
 """The command line: queue, run, schedule and cancel tasks, run the worker, show the config, test alerts, back up the
 database.
 
-Every command only parses its options and calls tasks.py. Errors the app knows (bad inputs, an unknown run) print one
+Every command only parses its options and calls tasks. Errors the app knows (bad inputs, an unknown run) print one
 line on stderr and exit 1; `run --now` and `run --wait` exit with the run's code (see EXIT_* in core.tasking).
 """
 

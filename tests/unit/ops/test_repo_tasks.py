@@ -37,6 +37,7 @@ from project_action_hub.ops.repo_tasks import (
 from project_action_hub.ops.repo_tasks.events import EventProblem, EventReader
 from project_action_hub.services.commands import Command, CommandResult, Watch
 from project_action_hub.services.repos import read_snapshot
+from project_action_hub.tasks import declarations
 
 CTX = LogContext.start("trk-repo-tasks")
 TIME = "2026-12-17T06:00:00+05:30"
@@ -953,7 +954,7 @@ def run_until_finished(hub: Harness, monkeypatch: pytest.MonkeyPatch, run: RunRe
 
         return hub.tools(script, timeout=5, monotonic=Ticks(0, 1000))
 
-    monkeypatch.setattr(tasks, "build_repo_run_tools", tools)
+    monkeypatch.setattr(declarations, "build_repo_run_tools", tools)
     while not hub.app.queue.get(run.run_id).finished:
         assert hub.app.engine.store.next_ready() is not None, "the run waits instead of ending"
         tasks.run_here(hub.app, run.run_id)
@@ -1083,7 +1084,7 @@ def test_a_safe_task_waits_for_its_backoff_before_the_next_attempt(
     # Arrange: the config waits 10 s before attempt 2
     set_make(hub, **SAFE)
     run = queue_make(hub)
-    monkeypatch.setattr(tasks, "build_repo_run_tools", lambda _ctx, _repo: hub.tools(exits(1)))
+    monkeypatch.setattr(declarations, "build_repo_run_tools", lambda _ctx, _repo: hub.tools(exits(1)))
 
     # Act
     tasks.run_here(hub.app, run.run_id)

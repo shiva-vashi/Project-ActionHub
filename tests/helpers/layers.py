@@ -4,7 +4,7 @@ Imports only point down LAYERS: a module may import from its own layer or any la
 The packages in INDEPENDENT never import each other. Every top-level module of the package must belong to a
 layer, so a new one can't slip past the rules. Relative imports are refused, as ruff refuses them.
 
-The interfaces reach the task engine only through tasks.py: they read no attribute called `engine`, and import nothing
+The interfaces reach the task engine only through tasks: they read no attribute called `engine`, and import nothing
 from ENGINE but ENGINE_TYPES.
 """
 
@@ -76,7 +76,7 @@ def check(src_root: Path, package: str = PACKAGE) -> list[Violation]:
             if reason:
                 violations.append(Violation(importer, imported, line, reason))
         if importer_layer == "interfaces":
-            reason = "interfaces may not use the task engine: call tasks.py or the App's queue"
+            reason = "interfaces may not use the task engine: call tasks or the App's queue"
             violations += [Violation(importer, used, line, reason, "uses") for used, line in engine_uses(tree, package)]
     return violations
 

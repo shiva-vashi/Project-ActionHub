@@ -12,6 +12,7 @@ from project_action_hub import tasks
 from project_action_hub.core.clock import Clock
 from project_action_hub.core.tasking import RunRecord, TaskContext, TaskRegistry
 from project_action_hub.core.tasking.locks import FileLock
+from project_action_hub.tasks import declarations
 
 SAMPLE_TASK = "greet"
 GREETING_FILE = "greeting.txt"
@@ -40,6 +41,13 @@ def app_registry() -> TaskRegistry:
         return {"greeting": greeting}
 
     return registry
+
+
+def use_registry(monkeypatch: pytest.MonkeyPatch, registry: TaskRegistry) -> None:
+    """Make `registry` the app's own for this test: where tasks opens an app or runs a claimed run, and as the name the
+    interfaces read."""
+    monkeypatch.setattr(declarations, "REGISTRY", registry)
+    monkeypatch.setattr(tasks, "REGISTRY", registry)
 
 
 def make_config_dir(tmp_path: Path, *, server: dict[str, object] | None = None, **tasks_settings: object) -> Path:

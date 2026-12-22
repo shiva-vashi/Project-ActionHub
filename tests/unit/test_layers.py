@@ -78,6 +78,36 @@ def test_check_same_layer_import_allows_it(tmp_path: Path) -> None:
     assert violations == []
 
 
+def test_check_modules_of_the_tasks_package_follow_the_tasks_layer(tmp_path: Path) -> None:
+    # Arrange: tasks/ may import its own modules and what's below, and nothing below may import it
+    src = package(
+        tmp_path,
+        **{
+            "bootstrap": "from project_action_hub.tasks.app import App\n",
+            "tasks.__init__": "from project_action_hub.tasks.app import App\n",
+            "tasks.app": "from project_action_hub.interfaces import api\n",
+            "tasks.runs": "from project_action_hub import bootstrap\nfrom project_action_hub.tasks import app\n",
+        },
+    )
+
+    # Act
+    violations = check(src)
+
+    # Assert
+    assert [(v.importer, v.imported, v.reason) for v in violations] == [
+        (
+            "project_action_hub.bootstrap",
+            "project_action_hub.tasks.app",
+            "bootstrap may not import tasks, a higher layer",
+        ),
+        (
+            "project_action_hub.tasks.app",
+            "project_action_hub.interfaces.api",
+            "tasks may not import interfaces, a higher layer",
+        ),
+    ]
+
+
 def test_check_from_package_import_submodule_resolves_to_its_layer(tmp_path: Path) -> None:
     # Arrange
     src = package(tmp_path, **{"core.x": "from project_action_hub import ops\n"})

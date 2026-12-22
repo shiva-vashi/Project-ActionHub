@@ -14,7 +14,7 @@ never one above.
 |---|---|---|---|
 | 1 | `__main__.py`, `main.py` | the entry point: picks the interface from the first argument | everything below |
 | 2 | `interfaces/` | `console/`, `api/`, `web/` and what they share (`http.py`, `server_cli.py`): parse, call `tasks`, show. Each may hold its own helpers, such as `web/forms.py` | `tasks` and below |
-| 3 | `tasks.py` | the task registry, the task declarations and the calls interfaces make (`open_app`, `run_here`, …) | `bootstrap` and below |
+| 3 | `tasks/` | the task registry, the task declarations and the calls interfaces make (`open_app`, `run_here`, …) | `bootstrap` and below |
 | 4 | `bootstrap.py` | builds services from config (the composition root) | `ops` and below |
 | 5 | `ops/<feature>/` | the work: tracked steps, input models, protocols for what it needs, feature migrations (`ops/repo_tasks/` and `ops/schedules/`, each with its `migrations/`) | `services` and below |
 | 6 | `services/` | talks to the outside world: files, HTTP, databases, programs (`commands.py` runs a command line and kills its process tree; `repos.py` reads the onboarded repositories) | `utilities`, `core` |
@@ -24,6 +24,22 @@ never one above.
 `resources/` holds data files the package reads (`importlib.resources`); it has no code. The package root
 (`project_action_hub/__init__.py`) may be imported by anything and imports nothing from the project.
 
+## The `tasks` package
+
+Interfaces import the package and call the names it exports (`tasks.open_app(...)`). Behind it is a module per job:
+
+| Module | Holds |
+|---|---|
+| `declarations.py` | `REGISTRY`, the task declarations and `MIGRATIONS` |
+| `app.py` | `App`, `read_config` and `open_app` |
+| `repo_tasks.py` | runs of the onboarded repositories' tasks: queueing, progress, latest runs, output |
+| `scheduling.py` | schedules, and what the worker queues their runs with |
+| `runs.py` | workers, running and waiting for a run, dead runs |
+| `maintenance.py` | the database backup and the test alerts |
+
+A test that replaces a name patches the module that looks it up, not the package: `tasks.maintenance` for
+`build_webhook_sender`, for example. For the registry, call `use_registry` in `tests/helpers/app.py`.
+
 ## Independence
 
 `interfaces.console`, `interfaces.api` and `interfaces.web` never import each other, so any one can be removed or
@@ -31,7 +47,7 @@ replaced alone. Code two of them share lives directly under `interfaces/`.
 
 ## Interfaces and the task engine
 
-Interfaces leave the task engine (`core/tasking/`) to `tasks.py`: they use its calls and `App.queue`, never
+Interfaces leave the task engine (`core/tasking/`) to `tasks`: they use its calls and `App.queue`, never
 `App.engine`. From `core.tasking` they may import only what describes a run: `RunRecord`, `RunStatus`, `StepRecord`,
 `StepStatus` and the `EXIT_*` codes.
 

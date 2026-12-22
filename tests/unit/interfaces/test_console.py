@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from helpers.alerts import DISCORD_URL, SECRET, FakeSender, alerts_environ
-from helpers.app import clear_app_environment, dead_run, make_config_dir, running_worker, write_output
+from helpers.app import clear_app_environment, dead_run, make_config_dir, running_worker, use_registry, write_output
 from helpers.engine import build_registry
 from helpers.repos import manifest, onboard_tool_repo, repo_entry, write_contract_dir, write_repo
 from project_action_hub import tasks
@@ -15,6 +15,7 @@ from project_action_hub.core.logging import LogContext
 from project_action_hub.core.tasking import EXIT_BUSY, EXIT_CANCELLED, EXIT_FAILED, EXIT_OK, RunRecord, RunStatus
 from project_action_hub.interfaces import console
 from project_action_hub.interfaces.console.cli import command_line, exit_code_of, parse_params
+from project_action_hub.tasks import maintenance
 
 
 @pytest.fixture
@@ -220,7 +221,7 @@ def test_run_each_scope_queues_one_run_per_scope(
     for scope in ("alpha", "beta"):
         (folder / "scopes" / f"{scope}.json").parent.mkdir(exist_ok=True)
         (folder / "scopes" / f"{scope}.json").write_text("{}", encoding="utf-8")
-    monkeypatch.setattr(tasks, "REGISTRY", build_registry())
+    use_registry(monkeypatch, build_registry())
 
     # Act
     code = cli(folder, "run", "per-scope", "--scope", "alpha", "--scope", "beta")
@@ -673,7 +674,7 @@ def test_alerts_test_reports_the_outcome_without_the_url(  # noqa: PLR0913, PLR0
 ) -> None:
     # Arrange
     sender = FakeSender(error)
-    monkeypatch.setattr(tasks, "build_webhook_sender", lambda: sender)
+    monkeypatch.setattr(maintenance, "build_webhook_sender", lambda: sender)
     for name, value in alerts_environ("discord").items():
         monkeypatch.setenv(name, value)
 

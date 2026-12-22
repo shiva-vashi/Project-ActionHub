@@ -1,4 +1,4 @@
-"""Tests for tasks.py: opening the app, running here, waiting, the worker's child process, backups."""
+"""Tests for tasks: opening the app, running here, waiting, the worker's child process, backups."""
 
 import os
 import sqlite3
@@ -24,6 +24,7 @@ from project_action_hub.core.exceptions import (
 from project_action_hub.core.logging import LogContext, shutdown_logging
 from project_action_hub.core.tasking import EXIT_BUSY, EXIT_OK, RunStatus
 from project_action_hub.core.tasking.locks import FileLock, release_all
+from project_action_hub.tasks import runs
 
 CTX = LogContext.start("trk-tasks")
 
@@ -499,7 +500,7 @@ def test_record_dead_runs_busy_database_is_logged_not_raised(
     def locked(*_: object, **__: object) -> None:
         raise sqlite3.OperationalError("database is locked")
 
-    monkeypatch.setattr(tasks, "reconcile_orphans", locked)
+    monkeypatch.setattr(runs, "reconcile_orphans", locked)
 
     # Act
     with caplog.at_level("WARNING"):

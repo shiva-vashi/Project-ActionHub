@@ -43,7 +43,7 @@ class TaskSpec:
     priority: int = 0  # default priority when the caller gives none
     max_attempts: int | None = None  # overrides tasks.max_attempts
     timeout_seconds: float | None = None  # overrides tasks.timeout_seconds
-    internal: bool = False  # queued only through its own call in tasks.py: not listed, and refused by name
+    internal: bool = False  # queued only through its own call in tasks/: not listed, and refused by name
 
 
 class TaskRegistry:

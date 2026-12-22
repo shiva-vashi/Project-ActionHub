@@ -186,7 +186,8 @@ are looked up in `task_runs`, by the repository and task in its `params`. The sa
 and keeps its rows when housekeeping deletes their runs.
 
 Migrations are numbered SQL files in `src/project_action_hub/core/db/migrations/`, applied in order at startup; a feature
-with its own tables adds its own folder to `tasks.MIGRATIONS` (see [Adding a task](../template/adding-a-task.md)).
+with its own tables adds its own folder to `MIGRATIONS` in `tasks/declarations.py` (see
+[Adding a task](../template/adding-a-task.md)).
 
 ## Repository tasks
 
@@ -219,7 +220,7 @@ cancelling above, with these differences:
 from pydantic import BaseModel
 
 from project_action_hub.core.tasking import TaskContext
-from project_action_hub.tasks import REGISTRY  # in src/project_action_hub/tasks.py itself
+from project_action_hub.tasks.declarations import REGISTRY  # in tasks/declarations.py itself
 
 
 class ImportParams(BaseModel):
@@ -236,8 +237,8 @@ def import_orders(ctx: TaskContext, params: ImportParams) -> dict[str, int]:
     return {"rows": len(rows)}
 ```
 
-Declare tasks in `src/project_action_hub/tasks.py`: the function only wires services (from `bootstrap`) to an ops
-feature, as `repo-task` does with `ops/repo_tasks/`. Options on `task(...)`: `needs_scope`, `exclusive`, `supports_dry_run`, `priority` (the default when the caller gives
-none), `max_attempts` and `timeout_seconds` (override the `tasks` settings). Pass the step's `log` to everything the
+Declare tasks in `src/project_action_hub/tasks/declarations.py`: the function only wires services (from `bootstrap`) to
+an ops feature, as `repo-task` does with `ops/repo_tasks/`. Options on `task(...)`: `needs_scope`, `exclusive`,
+`supports_dry_run`, `priority` (the default when the caller gives none), `max_attempts` and `timeout_seconds` (override the `tasks` settings). Pass the step's `log` to everything the
 step calls, so their events carry the run's IDs.
 [Adding a task](../template/adding-a-task.md) walks through a whole feature.

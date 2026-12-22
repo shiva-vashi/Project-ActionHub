@@ -79,6 +79,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Changed
 
+- `tasks.py` is now the package `tasks/`, with a module per job. It exports the same names, so nothing changes for the
+  interfaces ([Layers](docs/template/layers.md#the-tasks-package)).
 - The docs name ActionHub's own schedules as the usual way to run a task on a schedule.
   `scripts/register-scheduled-task.ps1` works as before: use it to start the worker at logon, and don't schedule the same
   job in both ([Running the app](docs/operations/running.md#on-a-schedule)).

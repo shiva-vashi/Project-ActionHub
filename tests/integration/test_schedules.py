@@ -15,6 +15,7 @@ from helpers.repos import onboard_tool_repo
 from project_action_hub import tasks
 from project_action_hub.core.logging import LogContext
 from project_action_hub.core.tasking import RunStatus
+from project_action_hub.tasks.scheduling import build_schedule_queuer
 
 pytestmark = pytest.mark.integration
 
@@ -34,10 +35,11 @@ sys.path.insert(0, sys.argv[1])
 from helpers.clock import FakeClock
 from project_action_hub import tasks
 from project_action_hub.core.logging import LogContext
+from project_action_hub.tasks.scheduling import build_schedule_queuer
 
 clock = FakeClock(datetime.fromisoformat("2027-01-05T06:00:01+00:00"))
 app = tasks.open_app(config_dir=Path(sys.argv[2]), environ={{}}, configure_logs=False, clock=clock)
-worker = tasks.build_schedule_queuer(app, LogContext.start())
+worker = build_schedule_queuer(app, LogContext.start())
 claim = worker.store.claim
 
 def killed(*args):
@@ -64,7 +66,7 @@ def test_worker_killed_while_queueing_neither_loses_nor_doubles_the_run(tmp_path
     after_kill = app.queue.queued(), tasks.get_schedule(app, schedule.schedule_id).schedule
     clock.advance(3602)
     for _ in range(2):
-        tasks.build_schedule_queuer(app, CTX).queue_due()
+        build_schedule_queuer(app, CTX).queue_due()
 
     # Assert
     assert killed.returncode == KILLED

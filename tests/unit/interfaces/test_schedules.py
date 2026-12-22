@@ -16,6 +16,7 @@ from project_action_hub import tasks
 from project_action_hub.core.logging import LogContext
 from project_action_hub.core.tasking import EXIT_FAILED, EXIT_OK, RunStatus
 from project_action_hub.interfaces import api, console, web
+from project_action_hub.tasks.scheduling import build_schedule_queuer
 
 CTX = LogContext.start("trk-schedules")
 SAME_SITE = {"Origin": "http://testserver"}
@@ -44,7 +45,7 @@ def queue_due(app: tasks.App, after: timedelta) -> None:
     clock = app.engine.clock
     assert isinstance(clock, FakeClock)
     clock.advance(after.total_seconds())
-    tasks.build_schedule_queuer(app, CTX).queue_due()
+    build_schedule_queuer(app, CTX).queue_due()
 
 
 # Web UI

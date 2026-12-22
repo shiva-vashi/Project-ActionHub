@@ -8,11 +8,12 @@ last_updated: 2026-12-22
 [Docs](../INDEX.md) › Template › Adding an interface
 
 An interface is a way into the app: the console, the API and the web UI are the three the template has. Every one
-does the same thing: parse the request, call `tasks.py`, show the result.
+does the same thing: parse the request, call `tasks`, show the result.
 
 ## Rules
 
-- **Call only `tasks.py`.** Open the app with `tasks.open_app(...)` and use:
+- **Call only `tasks`**, through the names the package exports, not its modules. Open the app with
+  `tasks.open_app(...)` and use:
   - `App.queue` for runs: submit, history, get, steps, cancel, set priority;
   - `App.repos` for the onboarded repositories: `repos()`, `get(name)`, `reload()`;
   - `tasks.queue_repo_task` to queue a repository's task and `tasks.repo_progress` to read how far its run got;
@@ -20,10 +21,11 @@ does the same thing: parse the request, call `tasks.py`, show the result.
   - `tasks.worker_count` and `tasks.worker_command` to say whether a worker is running and how to start one;
   - `tasks.run_here`, `tasks.wait_for`, `tasks.run_worker` and `tasks.backup_database`.
 
-  Types `tasks.py` exports (`tasks.Repo`, `tasks.RepoTask`, `tasks.RepoRunProgress`) and types and errors from
+  Types `tasks` exports (`tasks.Repo`, `tasks.RepoTask`, `tasks.RepoRunProgress`) and types and errors from
   `core` (`RunRecord`, `AppError`, `LogContext`) are fine; `ops`, `services` and the engine are not, and
-  `tests/unit/test_layers.py` fails when an interface uses `App.engine`. A new capability goes into `tasks.py` first,
-  so every interface can use it.
+  `tests/unit/test_layers.py` fails when an interface uses `App.engine`. A new capability goes into the
+  module of `tasks/` it fits ([Layers](layers.md#the-tasks-package)) and into the package's `__all__` first, so every
+  interface can use it.
 - **Stay independent.** `interfaces.console`, `interfaces.api` and `interfaces.web` never import each other. What
   two of them share goes in a module directly under `interfaces/`, as `http.py` and `server_cli.py` do.
 - **Hold no task logic.** Tasks reach every interface through the registry: adding a task changes no interface.

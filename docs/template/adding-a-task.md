@@ -7,8 +7,8 @@ last_updated: 2026-12-22
 
 [Docs](../INDEX.md) › Template › Adding a task
 
-A task is a feature in `ops/`, the services it uses, and a few lines in `tasks.py` that wire the two together. The
-template's `word-count` example is built this way; each step below shows its piece. ActionHub has removed that
+A task is a feature in `ops/`, the services it uses, and a few lines in `tasks/declarations.py` that wire the two
+together. The template's `word-count` example is built this way; each step below shows its piece. ActionHub has removed that
 example, so its files no longer exist here: the code below is for reference.
 
 | Piece | Folder | `word-count` |
@@ -18,7 +18,7 @@ example, so its files no longer exist here: the code below is for reference.
 | The thing that provides it | `services/` | `services/files.py` (`LocalFiles`) |
 | Pure helpers | `utilities/` | `utilities/text.py` (`count_words`) |
 | Building services from config | `bootstrap.py` | `build_file_source` |
-| The task: name, inputs, options | `tasks.py` | `@REGISTRY.task("word-count", ...)` |
+| The task: name, inputs, options | `tasks/declarations.py` | `@REGISTRY.task("word-count", ...)` |
 
 ## 1. Write the feature
 
@@ -79,7 +79,7 @@ def build_file_source(config: LoadedConfig) -> LocalFiles:
 
 `bootstrap.py` is the only place that builds services from config.
 
-## 4. Register the task in `tasks.py`
+## 4. Register the task in `tasks/declarations.py`
 
 ```python
 @REGISTRY.task(
@@ -105,14 +105,14 @@ pick the task up from the registry with no changes. Options:
 | `priority` | `0` | the run's priority when the caller gives none (higher runs first) |
 | `max_attempts` | `tasks.max_attempts` | attempts for a retryable failure |
 | `timeout_seconds` | `tasks.timeout_seconds` | terminate a run that takes longer |
-| `internal` | `False` | queued only through its own call in `tasks.py`, which checks what the inputs model can't: not listed by `tasks`, the API or the web UI, and refused when queued by name (`repo-task` is one) |
+| `internal` | `False` | queued only through its own call in `tasks/`, which checks what the inputs model can't: not listed by `tasks`, the API or the web UI, and refused when queued by name (`repo-task` is one) |
 
 See [Tasks](../operations/tasks.md) for how runs are queued, retried and cancelled.
 
 ## 5. Add tables (only if the feature keeps its own)
 
 Put numbered SQL files in `ops/<feature>/migrations/`, named `NNNN_name.sql` (`0001_orders.sql`, lowercase), and add
-the folder to `tasks.MIGRATIONS`:
+the folder to `MIGRATIONS` in `tasks/declarations.py`:
 
 ```python
 from importlib.resources import files

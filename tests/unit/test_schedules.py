@@ -1,4 +1,4 @@
-"""Tests for the schedules through tasks.py, as every interface and the worker use them, on a clock moved by hand."""
+"""Tests for the schedules through tasks, as every interface and the worker use them, on a clock moved by hand."""
 
 import json
 import sqlite3
@@ -27,6 +27,7 @@ from project_action_hub.core.logging import LogContext
 from project_action_hub.core.tasking import RunRecord, RunStatus
 from project_action_hub.ops.schedules import CATCH_UP, ScheduleQueuer
 from project_action_hub.tasks import SkipKind, Timing
+from project_action_hub.tasks.scheduling import build_schedule_queuer
 
 CTX = LogContext.start("trk-schedules")
 DAILY = Timing(every="daily", at="06:00")
@@ -55,7 +56,7 @@ def add(app: tasks.App, timing: Timing = DAILY, **options: Any) -> int:
 
 
 def queuer(app: tasks.App) -> ScheduleQueuer:
-    return tasks.build_schedule_queuer(app, CTX)
+    return build_schedule_queuer(app, CTX)
 
 
 def queue_at(app: tasks.App, clock: FakeClock, moment: datetime) -> list[RunRecord]:
