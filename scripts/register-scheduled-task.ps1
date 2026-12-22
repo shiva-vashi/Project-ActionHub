@@ -1,18 +1,23 @@
 <#
 .SYNOPSIS
-Registers a Windows Task Scheduler job for the app: run one task on a schedule (`run <task> --now`), or keep the
-worker running from logon.
+Registers a Windows Task Scheduler job for the app: run one task on a schedule, an onboarded repository's
+(`run-repo <repo> <task> --now`) or the app's own (`run <task> --now`), or keep the worker running from logon.
 
 .DESCRIPTION
 The job runs `uv run --no-sync python -m project_action_hub --env <Environment> ...` in this repository, as the current
 user, only while that user is logged on. To run it whether or not anyone is logged on, open the job in Task
 Scheduler afterwards and choose "Run whether user is logged on or not" (Windows asks for the password there).
-With `run ... --now` the job's last result is the run's exit code (0 done, 1 failed, 3 busy, 4 cancelled).
+With `--now` the job's last result is the run's exit code (0 done, 1 failed or refused, 4 cancelled), or 3 when
+the lock slots were busy or a worker took the run first. After 3 the run isn't lost: a worker runs it, so keep one
+running (-Worker) and see how the run ended with the `runs` command.
 
 Use -WhatIf to see the job without registering it.
 
 .EXAMPLE
-.\scripts\register-scheduled-task.ps1 -Task my-task -Schedule Daily -At 06:30 -Environment prod -WhatIf
+.\scripts\register-scheduled-task.ps1 -Repo Project-Rudra -Task my-task -Schedule Daily -At 06:30 -WhatIf
+
+.EXAMPLE
+.\scripts\register-scheduled-task.ps1 -Repo 'Pdf Extractor' -Task my-task -Params 'folder=D:\My Files\', 'limit=5'
 
 .EXAMPLE
 .\scripts\register-scheduled-task.ps1 -Task my-task -Schedule Weekly -DaysOfWeek Monday,Thursday -At 07:00
@@ -22,8 +27,8 @@ Use -WhatIf to see the job without registering it.
 #>
 [CmdletBinding(SupportsShouldProcess, DefaultParameterSetName = 'Task')]
 param(
-    # The app's task to run, e.g. my-task
-    [Parameter(Mandatory, ParameterSetName = 'Task')]
+    # The task to run, e.g. my-task: the repository's with -Repo, else the app's own
+    [Parameter(ParameterSetName = 'Task')]
     [string] $Task,
 
     # Keep the worker running: start it at logon, restart it if it stops
@@ -54,11 +59,15 @@ param(
     [ValidateSet('dev', 'stage', 'prod')]
     [string] $Environment = 'prod',
 
-    # Job name in Task Scheduler (default: the task's name, or "worker")
+    # Job name in Task Scheduler (default: "<repo>.<task>", the app's task's name, or "worker")
     [string] $Name,
 
     # Task Scheduler folder for the app's jobs
     [string] $TaskPath = '\project-action-hub\',
+
+    # The onboarded repository the task belongs to, as the `repos` command names it (with -Task only)
+    [ValidateNotNullOrEmpty()]
+    [string] $Repo,
 
     # Replace a job of the same name
     [switch] $Force
@@ -66,16 +75,30 @@ param(
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\common.ps1"
 
-if (-not $Name) { $Name = if ($Worker) { 'worker' } else { $Task } }
+function ConvertTo-QuotedArgument([string] $Value) {
+    # Windows programs read \" as a quote, and halve the backslashes right before a quote, the closing one included.
+    if ($Value -and $Value -notmatch '[\s"]') { return $Value }
+    return '"' + ($Value -replace '(\\*)"', '$1$1\"' -replace '(\\+)\z', '$1$1') + '"'
+}
+
+if ($Repo -and $Worker) { throw '-Repo goes with -Task, not with -Worker: the worker runs every repository''s tasks.' }
+if ($Repo -and -not $Task) { throw "-Repo needs -Task: the task of '$Repo' to run." }
+if (-not $Worker -and -not $Task) { throw 'Pass -Task (with -Repo for a repository''s task) or -Worker.' }
+
+if (-not $Name) {
+    $Name = if ($Worker) { 'worker' } elseif ($Repo) { "$Repo.$Task" } else { $Task }
+    # Task Scheduler's names can't hold what file names can't
+    $Name = $Name.Split([System.IO.Path]::GetInvalidFileNameChars()) -join '_'
+}
 $appArguments = @('-m', $AppModule, '--env', $Environment)
 if ($Worker) {
     $appArguments += 'worker'
 }
 else {
-    $appArguments += @('run', $Task, '--now')
+    $appArguments += if ($Repo) { @('run-repo', $Repo, $Task, '--now') } else { @('run', $Task, '--now') }
     foreach ($param in $Params) { $appArguments += @('-p', $param) }
 }
-$quoted = $appArguments | ForEach-Object { if ($_ -match '[\s"]') { '"' + ($_ -replace '"', '\"') + '"' } else { $_ } }
+$quoted = $appArguments | ForEach-Object { ConvertTo-QuotedArgument $_ }
 $arguments = "run --no-sync python $($quoted -join ' ')"
 $uv = Get-UvPath
 

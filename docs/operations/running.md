@@ -1,6 +1,6 @@
 ---
 title: Running the app
-last_updated: 2026-12-17
+last_updated: 2026-12-21
 ---
 
 # Running the app
@@ -61,10 +61,15 @@ record their own result. See [Tasks](tasks.md) for statuses, retries, timeouts a
 
 Queue the run from the scheduler and let the worker run it, or run it in place:
 
-    project-action-hub --env prod run my-task --now
+    project-action-hub --env prod run-repo "Pdf Extractor" my-task --now
 
 With `--now` the exit code is the run's, so the scheduler sees failures. On Windows,
 `scripts/register-scheduled-task.ps1` sets up the Task Scheduler job ([Scripts](#scripts)).
+
+Exit code `3` means the job didn't run the task itself: the lock slots were busy, or a worker took the run first.
+The run isn't lost, so don't make the scheduler retry on `3`: each retry queues another run. Keep a worker running
+to pick such runs up; without one they stay queued, one more each time the slots are busy. The scheduler doesn't see
+how a run left to a worker ends, so check it with `runs` or on the web UI's **Runs** page.
 
 ## API
 
@@ -158,13 +163,24 @@ which runs it in that process.
 you're logged on. Add `-WhatIf` to see the job without registering it, and `-Force` to replace one.
 
 ```powershell
-# a task on a schedule: run <task> --now (Schedule: Once, Hourly, Daily, Weekly)
-.\scripts\register-scheduled-task.ps1 -Task my-task -Schedule Daily -At 06:30 -Environment prod
+# a repository's task on a schedule: run-repo <repo> <task> --now (Schedule: Once, Hourly, Daily, Weekly)
+.\scripts\register-scheduled-task.ps1 -Repo Project-Rudra -Task my-task -Schedule Daily -At 06:30 -Environment prod
+.\scripts\register-scheduled-task.ps1 -Repo 'Pdf Extractor' -Task my-task -Params 'folder=D:\My Files\', 'limit=5'
+# one of the app's own tasks: run <task> --now
 .\scripts\register-scheduled-task.ps1 -Task my-task -Schedule Weekly -DaysOfWeek Monday,Thursday -At 07:00 -Params name=value
 # the worker: starts at logon, restarted within a minute if it stops
 .\scripts\register-scheduled-task.ps1 -Worker -Environment prod
 ```
 
-The job's name defaults to the task's (or `worker`; `-Name` changes it). A task run is stopped after
-`-TimeLimitHours` (default 12). To run a job whether or not anyone is logged on, open it in Task Scheduler and choose
+`-Repo` and `-Task` take the names the `repos` command lists; the script doesn't check that they exist. Each `-Params`
+item is one `key=value`, and spaces, quotes, JSON and trailing backslashes in it reach the task unchanged. Put items
+in single quotes so PowerShell leaves them alone, and avoid `%NAME%` in them: Task Scheduler can replace it with that
+environment variable's value.
+
+The job's name defaults to `<repo>.<task>` for a repository's task, with `_` for characters Task Scheduler doesn't
+allow, to the task's name for the app's own, or to `worker`; `-Name` changes it. To schedule one task twice, give each
+job its own `-Name`. A task run is stopped after `-TimeLimitHours` (default 12). A last run result of `3` means a
+worker runs it instead ([On a schedule](#on-a-schedule)).
+
+To run a job whether or not anyone is logged on, open it in Task Scheduler and choose
 **Run whether user is logged on or not**; Windows asks for the password there.

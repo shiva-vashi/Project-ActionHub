@@ -39,6 +39,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   ([Running the app](docs/operations/running.md#api)).
 - Task option `internal`: a task queued only through its own call in `tasks.py`
   ([Adding a task](docs/template/adding-a-task.md)).
+- `scripts/register-scheduled-task.ps1 -Repo <name> -Task <task>` schedules an onboarded repository's task
+  ([Running the app](docs/operations/running.md#scripts)).
 
 ### Changed
 
@@ -101,3 +103,5 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   ([Task contract](docs/reference/task-contract.md#the-commands-environment)).
 - Non-ASCII output of a repository's Python command is readable on Windows: `PYTHONIOENCODING` is set to `utf-8` for
   the command, unless it's already set ([Task contract](docs/reference/task-contract.md#the-commands-environment)).
+- `scripts/register-scheduled-task.ps1` quotes `-Params` values that hold backslashes before a quote or at the end, such
+  as `folder=D:\My Files\`, so they reach the task unchanged ([Running the app](docs/operations/running.md#scripts)).
