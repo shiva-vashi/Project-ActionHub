@@ -22,6 +22,7 @@ from project_action_hub.core.exceptions import InvalidRequestError
 TEXT, NUMBER, CHECKBOX, SELECT, LINES = "text", "number", "checkbox", "select", "lines"
 TRUE = "true"
 INPUT_PREFIX = "input."  # no run option's form name starts with it
+MAX_PRIORITY = 2**63 - 1  # what the database's integer holds
 
 
 @dataclass(frozen=True)
@@ -121,6 +122,12 @@ def prefill(fields: list[Field], inputs: Mapping[str, Any]) -> Prefill:
     return Prefill(values, removed=tuple(name for name in inputs if name not in by_name), changed=tuple(changed))
 
 
+def left_out(filled: Prefill, source: str) -> list[str]:
+    """What a form couldn't be filled in with from `source`, one sentence each."""
+    notes = [f"{name} is no longer an input of this task, so it was left out." for name in filled.removed]
+    return notes + [f"{name} can't be entered here as {source} had it, so it was left out." for name in filled.changed]
+
+
 def _entered(field: Field, value: Any) -> str | None:
     """The text that, entered in `field`, is read back as `value`; None when there's none."""
     if field.widget == SELECT:
@@ -192,6 +199,19 @@ def _typed(kind: str, text: str) -> Any:
             raise ValueError(f"{text!r} isn't true or false")
         return text == TRUE
     return text
+
+
+def read_priority(text: str) -> int | None:
+    """A form's priority; None when it was left empty."""
+    if not text.strip():
+        return None
+    try:
+        priority = int(text)
+    except ValueError as exc:
+        raise InvalidRequestError(f"Priority {text!r} isn't a whole number") from exc
+    if abs(priority) > MAX_PRIORITY:
+        raise InvalidRequestError(f"Priority {text!r} is too large")
+    return priority
 
 
 def _text(value: Any) -> str:

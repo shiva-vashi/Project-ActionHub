@@ -49,6 +49,8 @@ result to report. Errors that subclass `AppError` print one `Error:` line and ex
    `X-Tracking-ID` / `X-Request-ID` header (or a new ID), the response returns it in `X-Tracking-ID`, and one
    `http.request` event logs method, path, status and duration. In a handler, `request_log(request)` returns that
    context: pass it as `ctx=` to the `tasks` calls.
+   When there are many routes, put each area's in its own module with an `add_..._routes(...)` function that
+   `create_app` calls, as `interfaces/web/` does ([Layers](layers.md#the-web-and-repos-packages)).
 3. Use `check_bind(...)` in `build` if it must only listen on this machine.
 4. Register it in `main.SERVERS` (`{"api": api.main, "web": web.main, "<name>": <name>.main}`), add its port to the
    `server` settings if it needs one, and add `"interfaces.<name>"` to `INDEPENDENT` in `tests/helpers/layers.py`.

@@ -17,7 +17,7 @@ never one above.
 | 3 | `tasks/` | the task registry, the task declarations and the calls interfaces make (`open_app`, `run_here`, …) | `bootstrap` and below |
 | 4 | `bootstrap.py` | builds services from config (the composition root) | `ops` and below |
 | 5 | `ops/<feature>/` | the work: tracked steps, input models, protocols for what it needs, feature migrations (`ops/repo_tasks/` and `ops/schedules/`, each with its `migrations/`) | `services` and below |
-| 6 | `services/` | talks to the outside world: files, HTTP, databases, programs (`commands.py` runs a command line and kills its process tree; `repos.py` reads the onboarded repositories) | `utilities`, `core` |
+| 6 | `services/` | talks to the outside world: files, HTTP, databases, programs (`commands.py` runs a command line and kills its process tree; `repos/` reads the onboarded repositories) | `utilities`, `core` |
 | 7 | `utilities/` | small pure helpers with no state or I/O | `core` |
 | 8 | `core/` | config, logging, the database, the task engine, the clock, exceptions | `core` only |
 
@@ -39,6 +39,28 @@ Interfaces import the package and call the names it exports (`tasks.open_app(...
 
 A test that replaces a name patches the module that looks it up, not the package: `tasks.maintenance` for
 `build_webhook_sender`, for example. For the registry, call `use_registry` in `tests/helpers/app.py`.
+
+## The `web` and `repos` packages
+
+`interfaces/web/` has a module of routes per area, and what they share:
+
+| Module | Holds |
+|---|---|
+| `app.py` | `create_app`: the middleware, static files, templates, same-origin check and error page |
+| `repo_routes.py`, `schedule_routes.py`, `run_routes.py` | the routes for repositories, schedules and runs, each added by its `add_..._routes(web, pages, same_origin)` |
+| `pages.py` | `Pages`, which renders every full page |
+| `forms.py` | a task's form fields from its inputs schema, and posted values read back |
+| `schedule_form.py` | a schedule's form, posted or filled in from a stored schedule |
+| `run_info.py` | how a run is named and dated, and the redirect to its page |
+
+`services/repos/` exports its names from the package, as `tasks` does:
+
+| Module | Holds |
+|---|---|
+| `contract.py` | `ContractValidator` and `load_validator`: the contract's `validate.py` |
+| `models.py` | `Repo`, `RepoTask` and `RetryRule` |
+| `snapshots.py` | the copies of the manifests that runs read |
+| `catalog.py` | `RepoCatalog`, which loads and checks the repositories |
 
 ## Independence
 

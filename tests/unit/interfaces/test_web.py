@@ -26,7 +26,9 @@ from project_action_hub.core.exceptions import ConfigError
 from project_action_hub.core.logging import LogContext
 from project_action_hub.core.tasking import RunRecord, RunStatus, TaskRegistry
 from project_action_hub.interfaces import web
-from project_action_hub.interfaces.web.app import OTHER, RECENT, by_category, run_title
+from project_action_hub.interfaces.web.repo_routes import OTHER, by_category
+from project_action_hub.interfaces.web.run_info import run_title
+from project_action_hub.interfaces.web.run_routes import RECENT
 
 SAME_SITE = {"Origin": "http://testserver"}
 
