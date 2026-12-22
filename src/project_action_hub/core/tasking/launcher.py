@@ -16,8 +16,9 @@ class RunProcess(Protocol):
     def poll(self) -> int | None:
         """The exit code once the process has ended, otherwise None."""
 
-    def terminate(self) -> None:
-        """Ask the process to stop."""
+    def kill(self) -> None:
+        """End the process at once: it can't refuse, clean up or record anything more. No effect when it has ended.
+        The dispatcher relies on that: right after, it kills the programs the process recorded."""
 
 
 class Launcher(Protocol):

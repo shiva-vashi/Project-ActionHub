@@ -20,9 +20,7 @@ def run_title(run: RunRecord) -> str:
 
 def run_repo(run: RunRecord) -> tuple[str, str] | None:
     """(repository, task) of a repository task run, else None."""
-    if not tasks.is_repo_task(run):
-        return None
-    return str(run.params.get("repo", "")), str(run.params.get("task", ""))
+    return tasks.repo_task_of(run)
 
 
 def run_when(run: RunRecord) -> str:

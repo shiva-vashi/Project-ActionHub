@@ -4,7 +4,8 @@ The run's own process writes it as events arrive; any interface reads it with ge
 new attempt starts it afresh. Rows go when their run is deleted (ON DELETE CASCADE).
 
 It also finds the runs of a repository or of one of its tasks: runs(), last_by_repo() and last_by_task(). Those read
-task_runs, which has a run from the moment it's queued; repo_runs has none until the run's command starts.
+the core's task_runs (through core.tasking.rows), which has a run from the moment it's queued; repo_runs has none until
+the run's command starts. Migration 0002 has the indexes they need.
 """
 
 import json
@@ -15,15 +16,11 @@ from typing import Any
 
 from project_action_hub.core.db import SqliteStore, transaction
 from project_action_hub.core.tasking import RunRecord, RunStatus
+from project_action_hub.core.tasking.rows import last_run_each, latest_runs
 from project_action_hub.ops.repo_tasks.events import Event, EventEntry, EventProblem
+from project_action_hub.ops.repo_tasks.params import REPO_TASK
 
 APP, HUB = "app", "hub"  # where a log line came from
-
-REPO_TASK = "repo-task"  # the registered task that runs every repository task
-# These match the indexes of migration 0002 word for word, so SQLite uses them.
-IS_REPO_TASK = f"task = '{REPO_TASK}'"
-REPO, TASK = "json_extract(params, '$.repo')", "json_extract(params, '$.task')"
-NEWEST_FIRST = "created_at DESC, rowid DESC"
 
 
 @dataclass(frozen=True)
@@ -66,18 +63,6 @@ class RepoRunProgress:
         if self.done is None:
             return "no progress yet"
         return f"{self.done}/{self.total} done" if self.total is not None else f"{self.done} done"
-
-
-def is_repo_task(run: RunRecord) -> bool:
-    """Whether the run is a repository task's: IS_REPO_TASK, for a run already read."""
-    return run.task == REPO_TASK
-
-
-def run_title(run: RunRecord) -> str:
-    """What the run ran: the repository and its task, or the app's own task with its scope."""
-    if is_repo_task(run):
-        return f"{run.params.get('repo', '?')} {run.params.get('task', '?')}"
-    return f"{run.task} {run.scope}".rstrip()
 
 
 class RepoRunStore(SqliteStore):
@@ -215,34 +200,16 @@ class RepoRunStore(SqliteStore):
     ) -> list[RunRecord]:
         """The latest runs of the repository `repo`, or of its task `task`, newest first. With `statuses`, only runs
         with one of them."""
-        clauses, args = [IS_REPO_TASK, f"{REPO} = ?"], [repo]
-        if task is not None:
-            clauses.append(f"{TASK} = ?")
-            args.append(task)
-        if statuses:
-            clauses.append(f"status IN ({', '.join('?' * len(statuses))})")
-            args.extend(str(status) for status in statuses)
+        inputs = {"repo": repo} if task is None else {"repo": repo, "task": task}
         with self._connect() as conn:
-            rows = conn.execute(
-                f"SELECT * FROM task_runs WHERE {' AND '.join(clauses)} ORDER BY {NEWEST_FIRST} LIMIT ?",  # noqa: S608 - fixed clauses
-                (*args, limit),
-            ).fetchall()
-        return [RunRecord.from_row(row) for row in rows]
+            return latest_runs(conn, REPO_TASK, inputs, statuses=statuses, limit=limit)
 
     def last_by_repo(self, repos: Sequence[str]) -> dict[str, RunRecord]:
         """Each repository's latest run; one without runs is left out."""
-        return {run.params["repo"]: run for run in self._last(f"{REPO} = wanted.value", repos)}
+        with self._connect() as conn:
+            return last_run_each(conn, REPO_TASK, "repo", repos, {})
 
     def last_by_task(self, repo: str, tasks: Sequence[str]) -> dict[str, RunRecord]:
         """The latest run of each of the repository's `tasks`; one without runs is left out."""
-        return {run.params["task"]: run for run in self._last(f"{REPO} = ? AND {TASK} = wanted.value", tasks, repo)}
-
-    def _last(self, match: str, names: Sequence[str], *args: str) -> list[RunRecord]:
-        """The latest run `match` finds for each of `names`: one query, with one index lookup per name."""
         with self._connect() as conn:
-            rows = conn.execute(
-                "SELECT task_runs.* FROM json_each(?) AS wanted JOIN task_runs ON task_runs.rowid ="  # noqa: S608 - constants
-                f" (SELECT rowid FROM task_runs WHERE {IS_REPO_TASK} AND {match} ORDER BY {NEWEST_FIRST} LIMIT 1)",
-                (json.dumps(list(names)), *args),
-            ).fetchall()
-        return [RunRecord.from_row(row) for row in rows]
+            return last_run_each(conn, REPO_TASK, "task", tasks, {"repo": repo})

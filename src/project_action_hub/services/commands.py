@@ -17,7 +17,8 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from project_action_hub.core.processes import forget_pid, kill_process_tree, record_pid
+from project_action_hub.core.pids_file import forget_pid, record_pid
+from project_action_hub.core.processes import kill_process_tree
 
 KILL_WAIT_SECONDS = 10.0
 

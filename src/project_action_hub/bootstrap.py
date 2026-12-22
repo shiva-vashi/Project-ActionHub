@@ -1,4 +1,5 @@
-"""Composition root: the one place that builds services from config and hands them to ops."""
+"""Composition root: builds the services, and the features' own stores, from config and hands them to ops and tasks.
+The engine and its store are open_engine()'s; what needs an open App as well is put together in tasks/."""
 
 import os
 from pathlib import Path
@@ -53,7 +54,7 @@ def build_repo_run_tools(ctx: TaskContext, repo: str) -> RepoRunTools:
         snapshot=read_snapshot(manifest_snapshot_dir(config), repo),
         contract=load_validator(contract_dir(config)),
         runner=ProcessRunner(poll_seconds=COMMAND_POLL_SECONDS),
-        store=RepoRunStore(database_path(config.paths.metadata_dir), ctx.clock),
+        store=build_repo_run_store(config, clock=ctx.clock),
         locks_dir=config.paths.metadata_dir / LOCKS_DIR / REPO_LOCKS_DIR,
         timeout_seconds=config.settings.tasks.timeout_seconds,
         environ=dict(os.environ),

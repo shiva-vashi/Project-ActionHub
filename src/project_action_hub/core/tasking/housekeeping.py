@@ -29,7 +29,7 @@ def housekeep(engine: Engine, log: LogContext, kill: KillRecorded) -> None:
     stale = engine.clock.now().timestamp() - STALE_LOCK_SECONDS
     locks = sum(
         remove_older(folder, stale, ("*.lock",), skip_locked=True)
-        for folder in (engine.locks.root / "runs", engine.locks.workers)
+        for folder in (engine.locks.runs, engine.locks.workers)
     )
     locks += _remove_stale_pids(engine, log, kill)
     if removed or outputs or logs or locks:
@@ -44,16 +44,16 @@ def _remove_stale_pids(engine: Engine, log: LogContext, kill: KillRecorded) -> i
     """Kill what's left of runs that ended, and delete their pids files. A running run's file stays, whether its
     process lives or not: whoever records its end handles it (abandon)."""
     removed = 0
-    for path in (engine.locks.root / "runs").glob("*.pids"):
+    for path in engine.locks.runs.glob("*.pids"):
         run_id = path.stem
         lock = FileLock(engine.locks.run_lock_path(run_id))
         if is_locked(lock.path):
             continue
         with contextlib.suppress(TimeoutError), lock.hold(RUN_LOCK_WAIT_SECONDS):
-            run = find_run(engine, run_id)
+            run = find_run(engine.store, run_id)
             if run is not None and run.status is RunStatus.RUNNING:
                 continue
-            kill_programs(engine, run_id, log.child(run_id=run_id), kill)
+            kill_programs(path, log.child(run_id=run_id), kill)
             removed += not path.exists()
     return removed
 

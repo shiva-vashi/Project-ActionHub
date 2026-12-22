@@ -24,7 +24,8 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 
 from project_action_hub.core.logging import ErrorCode, LogContext
-from project_action_hub.core.processes import kill_recorded
+from project_action_hub.core.pids_file import kill_recorded
+from project_action_hub.core.tasking.attempts import end_failed_attempt
 from project_action_hub.core.tasking.engine import Engine
 from project_action_hub.core.tasking.housekeeping import housekeep
 from project_action_hub.core.tasking.launcher import Launcher, RunProcess
@@ -129,16 +130,19 @@ class Dispatcher:
             )
         elif child.stop_reason == "timeout":
             message = f"Stopped after the {child.timeout:g} s timeout"
-            if run.attempt < run.max_attempts:
-                delay = self.engine.config.settings.tasks.retry_delay_seconds(run.attempt)
-                store.requeue(run.run_id, delay_seconds=delay, error_code=ErrorCode.TIMEOUT, error_message=message)
-            else:
-                store.finish(
-                    run.run_id, RunStatus.FAILED, exit_code=code, error_code=ErrorCode.TIMEOUT, error_message=message
-                )
+            end_failed_attempt(
+                store,
+                self.engine.config.settings.tasks,
+                run,
+                code=ErrorCode.TIMEOUT,
+                message=message,
+                retryable=True,
+                exit_code=code,
+            )
             log.warning(message, "task.timeout")
         elif abandon(
-            self.engine,
+            store,
+            self.engine.locks,
             run,
             log,
             f"The run's process exited with code {code} without recording a result",
@@ -167,10 +171,10 @@ class Dispatcher:
     def _force_stop(self, child: _Child, reason: str) -> None:
         """Kill the run's process, then the programs it recorded: first, so it can't record their end as its own."""
         child.stop_reason = reason
-        child.process.terminate()
+        child.process.kill()
         run = child.run
         log = self.log.child(run_id=run.run_id, task=run.task, tracking_id=run.tracking_id)
-        kill_programs(self.engine, run.run_id, log, self.kill_recorded, just_stopped=True)
+        kill_programs(self.engine.locks.run_pids_path(run.run_id), log, self.kill_recorded, just_stopped=True)
 
     def _reconcile(self) -> int:
         """Record orphans whose process is gone as abandoned; return the slots live orphans still need."""

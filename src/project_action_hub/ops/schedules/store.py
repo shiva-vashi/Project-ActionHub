@@ -17,9 +17,10 @@ from enum import StrEnum
 from typing import Any
 
 from project_action_hub.core.clock import to_iso
-from project_action_hub.core.db import SqliteStore, transaction
+from project_action_hub.core.db import OpenTransaction, SqliteStore, transaction
 from project_action_hub.core.exceptions import AppError, ScheduleNotFoundError
 from project_action_hub.core.tasking import RunRecord
+from project_action_hub.core.tasking.rows import runs_by_id
 from project_action_hub.ops.schedules.timing import Timing
 
 MAX_ID = 2**63 - 1  # what the database's integer holds
@@ -164,10 +165,10 @@ class ScheduleStore(SqliteStore):
             ).fetchall()
             return self._with_runs(conn, rows)
 
-    def claim(self, conn: sqlite3.Connection, run_id: str, schedule: Schedule, following: datetime) -> None:
+    def claim(self, tx: OpenTransaction, run_id: str, schedule: Schedule, following: datetime) -> None:
         """Take the due time `schedule` was read with for the run `run_id`, in the transaction that stores that run.
         Raises DueTimeTakenError when it's gone."""
-        taken = conn.execute(
+        taken = tx.connection.execute(
             "UPDATE schedules SET next_run_at = ?, last_run_id = ?, last_run_at = ?"
             " WHERE schedule_id = ? AND next_run_at = ?",
             (to_iso(following), run_id, self._now(), schedule.schedule_id, schedule.next_run_at),
@@ -216,13 +217,7 @@ class ScheduleStore(SqliteStore):
     @staticmethod
     def _with_runs(conn: sqlite3.Connection, rows: Collection[sqlite3.Row]) -> list[Schedule]:
         """The schedules in `rows`, each with its last run if that's still stored."""
-        run_ids = json.dumps([row["last_run_id"] for row in rows if row["last_run_id"]])
-        runs = {
-            row["run_id"]: RunRecord.from_row(row)
-            for row in conn.execute(
-                "SELECT * FROM task_runs WHERE run_id IN (SELECT value FROM json_each(?))", (run_ids,)
-            )
-        }
+        runs = runs_by_id(conn, [row["last_run_id"] for row in rows if row["last_run_id"]])
         return [
             Schedule(
                 schedule_id=row["schedule_id"],

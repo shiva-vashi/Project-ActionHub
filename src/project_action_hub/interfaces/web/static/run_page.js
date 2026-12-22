@@ -1,58 +1,6 @@
-// ActionHub's web UI: the theme toggle, the Runs page's refresh, and live progress and output on a run's page.
-// A schedule's form shows only the time fields its frequency uses.
+// A run's page: its output boxes, and live progress and output while it's queued or running.
 (function () {
   "use strict";
-
-  // Theme: light, dark, or (no choice stored) the system's preference.
-  function currentTheme() {
-    var chosen = document.documentElement.dataset.theme;
-    if (chosen) { return chosen; }
-    return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
-  }
-
-  document.querySelectorAll("[data-theme-toggle]").forEach(function (button) {
-    button.textContent = currentTheme() === "dark" ? "Light theme" : "Dark theme";
-    button.addEventListener("click", function () {
-      var next = currentTheme() === "dark" ? "light" : "dark";
-      document.documentElement.dataset.theme = next;
-      try { localStorage.setItem("theme", next); } catch (e) { /* private mode: not remembered */ }
-      button.textContent = next === "dark" ? "Light theme" : "Dark theme";
-    });
-  });
-
-  // Refresh: a page with [data-reload-ms] loads itself again that often, but not while a form that holds it back is in
-  // use: the focus is in it, or something in it was changed.
-  function changed(field) {
-    if (field.type === "checkbox" || field.type === "radio") { return field.checked !== field.defaultChecked; }
-    if (field.options) {
-      var first = Array.prototype.findIndex.call(field.options, function (option) { return option.defaultSelected; });
-      return field.selectedIndex !== Math.max(first, 0);
-    }
-    return "defaultValue" in field && field.value !== field.defaultValue;
-  }
-
-  function inUse(form) { return form.contains(document.activeElement) || Array.from(form.elements).some(changed); }
-
-  var reloading = document.querySelector("[data-reload-ms]");
-  if (reloading) {
-    window.setInterval(function () {
-      if (!Array.from(document.querySelectorAll("[data-hold-reload]")).some(inUse)) { window.location.reload(); }
-    }, Number(reloading.dataset.reloadMs));
-  }
-
-  // A schedule's form: [data-for] names the frequencies a field is for.
-  document.querySelectorAll("[data-every]").forEach(function (every) {
-    function show() {
-      every.form.querySelectorAll("[data-for]").forEach(function (field) {
-        field.hidden = field.dataset.for.split(" ").indexOf(every.value) < 0;
-        // A hidden field isn't sent, and can't stop the form with a value the user no longer sees.
-        field.querySelectorAll("input").forEach(function (input) { input.disabled = field.hidden; });
-      });
-    }
-    every.addEventListener("change", show);
-    window.addEventListener("pageshow", show);  // the browser may have restored another choice
-    show();
-  });
 
   // Output: each stream's box starts at its end, where the latest lines are. A page that reloads itself (below) keeps
   // which streams are open and where each [data-keep] box was scrolled to, for this tab only.

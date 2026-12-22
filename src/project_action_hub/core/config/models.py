@@ -127,10 +127,18 @@ class AlertsSettings(Section):
     base_url: str = Field(pattern=r"^(https?://[A-Za-z0-9.:\[\]-]+(/[A-Za-z0-9._~/-]*)?)?$")
 
     @property
+    def every_service(self) -> dict[str, WebhookSettings]:
+        """Service → its settings, enabled or not: every field that holds a webhook."""
+        return {
+            name: getattr(self, name)
+            for name, field in type(self).model_fields.items()
+            if isinstance(field.annotation, type) and issubclass(field.annotation, WebhookSettings)
+        }
+
+    @property
     def webhooks(self) -> dict[str, SecretStr]:
         """Service → its webhook URL, for the enabled ones."""
-        both: dict[str, WebhookSettings] = {"discord": self.discord, "slack": self.slack}
-        return {service: webhook.webhook_url for service, webhook in both.items() if webhook.enabled}
+        return {name: webhook.webhook_url for name, webhook in self.every_service.items() if webhook.enabled}
 
     @property
     def services(self) -> tuple[str, ...]:

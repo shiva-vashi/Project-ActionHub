@@ -12,6 +12,7 @@ from pydantic import ValidationError
 
 from project_action_hub.core.exceptions import TaskCancelledError
 from project_action_hub.core.logging import Category, ErrorCode, ErrorInfo, LogContext
+from project_action_hub.core.tasking.attempts import end_failed_attempt
 from project_action_hub.core.tasking.context import TaskContext
 from project_action_hub.core.tasking.engine import Engine
 from project_action_hub.core.tasking.locks import FileLock, release_all
@@ -102,19 +103,22 @@ def _execute(engine: Engine, record: RunRecord, log: LogContext) -> int:
 def _failed_attempt(engine: Engine, record: RunRecord, log: LogContext, exc: Exception) -> int:
     """Retry a retryable failure while attempts are left; otherwise record the run failed."""
     info = ErrorInfo.from_exception(exc)
-    settings = engine.config.settings.tasks
-    if info.retryable and record.attempt < record.max_attempts:
-        delay = settings.retry_delay_seconds(record.attempt)
-        engine.store.requeue(record.run_id, delay_seconds=delay, error_code=info.code, error_message=info.message)
+    delay = end_failed_attempt(
+        engine.store,
+        engine.config.settings.tasks,
+        record,
+        code=info.code,
+        message=info.message,
+        retryable=info.retryable,
+        exit_code=EXIT_FAILED,
+    )
+    if delay is not None:
         log.warning(
             f"{record.task} attempt {record.attempt}/{record.max_attempts} failed ({info.code});"
             f" retrying in {delay:g} s",
             "task.retry",
         )
         return EXIT_FAILED
-    engine.store.finish(
-        record.run_id, RunStatus.FAILED, exit_code=EXIT_FAILED, error_code=info.code, error_message=info.message
-    )
     log.error(f"{record.task} failed", "task.failed", exc=exc, attempt=record.attempt)
     return EXIT_FAILED
 

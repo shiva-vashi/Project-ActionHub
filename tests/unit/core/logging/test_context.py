@@ -1,6 +1,7 @@
 """Tests for LogContext: IDs, child contexts, spans and the active context."""
 
 import logging
+from datetime import UTC, datetime
 
 import pytest
 
@@ -38,7 +39,7 @@ def test_accept_tracking_id_surrounding_spaces_are_trimmed() -> None:
 def test_new_ids_are_unique_and_prefixed() -> None:
     # Act
     tracking = {new_tracking_id() for _ in range(50)}
-    runs = {new_run_id() for _ in range(50)}
+    runs = {new_run_id(datetime(2026, 12, 12, 10, tzinfo=UTC)) for _ in range(50)}
 
     # Assert
     assert len(tracking) == 50

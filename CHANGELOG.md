@@ -87,6 +87,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - The worker's `dispatcher.py` is split: launching a run's process, cleaning up after dead runs and housekeeping have
   modules of their own, and the classes that keep rows in the database share one base, `SqliteStore`. Nothing changes for
   users ([Layers](docs/template/layers.md#the-worker-and-the-stores)).
+- The code follows the layer rules and SOLID more closely. The console's `cli.py`, the API's `app.py` and the web UI's
+  `app.js` are split by job; the `App` no longer offers the engine to interfaces, and only `tasks/` can queue an internal
+  task; a failed database call is a `StorageError` instead of an error of `sqlite3`, which is also the type the log shows
+  ([Layers](docs/template/layers.md)).
+- A run's ID and a backup's file name take their time from the app's clock.
+- On Linux and macOS, a run stopped at its timeout or after its cancel grace period is killed at once (SIGKILL), as on
+  Windows; its exit code is then -9, not -15.
+- Pressing Ctrl+C while the API or web server starts or stops prints `Aborted` instead of a traceback.
+- The layer test also fails when an interface imports `bootstrap`, `ops`, `services`, `utilities` or a module of `tasks/`
+  ([Layers](docs/template/layers.md#how-its-enforced)).
 - The docs name ActionHub's own schedules as the usual way to run a task on a schedule.
   `scripts/register-scheduled-task.ps1` works as before: use it to start the worker at logon, and don't schedule the same
   job in both ([Running the app](docs/operations/running.md#on-a-schedule)).

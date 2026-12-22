@@ -19,7 +19,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict
 
-from project_action_hub.core.exceptions import UnknownTaskError
+from project_action_hub.core.exceptions import InvalidRequestError, UnknownTaskError
 from project_action_hub.core.tasking.context import TaskContext
 
 type TaskFunction = Callable[[TaskContext, Any], object]
@@ -104,3 +104,14 @@ class TaskRegistry:
 
     def all(self) -> list[TaskSpec]:
         return [self._tasks[name] for name in sorted(self._tasks)]
+
+    def public(self) -> list[TaskSpec]:
+        """The tasks callers can queue by name: every one but the internal ones."""
+        return [spec for spec in self.all() if not spec.internal]
+
+    def get_public(self, name: str) -> TaskSpec:
+        """The task to queue by name. Raises UnknownTaskError, or InvalidRequestError for an internal one."""
+        spec = self.get(name)
+        if spec.internal:
+            raise InvalidRequestError(f"{spec.name} can't be queued by name: {spec.help}")
+        return spec

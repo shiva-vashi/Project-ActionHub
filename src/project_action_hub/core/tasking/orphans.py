@@ -10,27 +10,26 @@ from typing import Protocol
 from project_action_hub.core.clock import to_iso
 from project_action_hub.core.exceptions import RunNotFoundError
 from project_action_hub.core.logging import ErrorCode, LogContext
-from project_action_hub.core.processes import KillReport, kill_recorded
+from project_action_hub.core.pids_file import KillReport, kill_recorded
 from project_action_hub.core.tasking.engine import Engine
-from project_action_hub.core.tasking.locks import FileLock, is_locked
+from project_action_hub.core.tasking.locks import FileLock, LockFolder, is_locked
 from project_action_hub.core.tasking.models import RunRecord, RunStatus
+from project_action_hub.core.tasking.store import RunStore
 
 RUN_LOCK_WAIT_SECONDS = 1.0  # for the lock of a run whose process is gone: others only look at it, for a moment
 
 
 class KillRecorded(Protocol):
-    """processes.kill_recorded, or a test's stand-in."""
+    """pids_file.kill_recorded, or a test's stand-in."""
 
     def __call__(self, path: Path, /, *, just_stopped: bool) -> KillReport:
         """Kill the programs in the pids file `path`. `just_stopped`: the run's process was killed a moment ago."""
 
 
-def kill_programs(
-    engine: Engine, run_id: str, log: LogContext, kill: KillRecorded, *, just_stopped: bool = False
-) -> None:
-    """Kill the programs in the run's pids file, and log what was killed and what couldn't be. Never raises OSError."""
+def kill_programs(pids_file: Path, log: LogContext, kill: KillRecorded, *, just_stopped: bool = False) -> None:
+    """Kill the programs in a run's pids file, and log what was killed and what couldn't be. Never raises OSError."""
     try:
-        report = kill(engine.locks.run_pids_path(run_id), just_stopped=just_stopped)
+        report = kill(pids_file, just_stopped=just_stopped)
     except OSError as exc:
         log.warning(f"Couldn't kill the programs the run's process left running: {exc}", "task.kill_programs")
         return
@@ -50,15 +49,16 @@ def _ids(pids: Sequence[int]) -> str:
     return ", ".join(str(pid) for pid in pids)
 
 
-def find_run(engine: Engine, run_id: str) -> RunRecord | None:
+def find_run(store: RunStore, run_id: str) -> RunRecord | None:
     try:
-        return engine.store.get(run_id)
+        return store.get(run_id)
     except RunNotFoundError:
         return None
 
 
 def abandon(  # noqa: PLR0913 - what's recorded, and how to kill
-    engine: Engine,
+    store: RunStore,
+    locks: LockFolder,
     run: RunRecord,
     log: LogContext,
     message: str,
@@ -72,12 +72,12 @@ def abandon(  # noqa: PLR0913 - what's recorded, and how to kill
 
     It holds the run's lock meanwhile, so nobody takes these programs' pids file for that of a later attempt, and no
     attempt starts in between."""
-    with FileLock(engine.locks.run_lock_path(run.run_id)).hold(RUN_LOCK_WAIT_SECONDS):
-        current = find_run(engine, run.run_id)
+    with FileLock(locks.run_lock_path(run.run_id)).hold(RUN_LOCK_WAIT_SECONDS):
+        current = find_run(store, run.run_id)
         if current is None or current.status is not RunStatus.RUNNING or current.worker_id != run.worker_id:
             return False
-        kill_programs(engine, run.run_id, log, kill)
-        return engine.store.finish(
+        kill_programs(locks.run_pids_path(run.run_id), log, kill)
+        return store.finish(
             run.run_id,
             RunStatus.FAILED,
             worker_id=run.worker_id,
@@ -118,7 +118,7 @@ def reconcile_orphans(  # noqa: PLR0913 - every option is a keyword with a defau
         run_log = log.child(run_id=run.run_id, task=run.task, tracking_id=run.tracking_id)
         message = f"Worker {run.worker_id} and the run's process stopped before it finished"
         try:
-            recorded = abandon(engine, run, run_log, message, kill=kill)
+            recorded = abandon(engine.store, engine.locks, run, run_log, message, kill=kill)
         except TimeoutError:
             live.append(run)  # someone else is killing its programs now
             continue

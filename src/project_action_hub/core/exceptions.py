@@ -44,3 +44,12 @@ class RepoNotFoundError(AppError):
 
 class ScheduleNotFoundError(AppError):
     """No schedule has the given ID."""
+
+
+class StorageError(Exception):
+    """The database refused or failed a call. Not an AppError: nobody raises it on purpose. The stores raise it in place
+    of their driver's own error, so nothing above them needs to know which database they use."""
+
+
+class StorageUnavailableError(StorageError):
+    """The database can't be used now, for example because another process has it locked: trying again may work."""

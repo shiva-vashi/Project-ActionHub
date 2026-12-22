@@ -1,7 +1,5 @@
-"""Run and step records as stored in task_runs and task_steps."""
+"""Run and step records as task_runs and task_steps hold them (core.tasking.rows reads them)."""
 
-import json
-import sqlite3
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
@@ -57,36 +55,6 @@ class RunRecord:
     def finished(self) -> bool:
         return self.status in FINISHED
 
-    @classmethod
-    def from_row(cls, row: sqlite3.Row) -> RunRecord:
-        return cls(
-            run_id=row["run_id"],
-            task=row["task"],
-            params=json.loads(row["params"]),
-            scope=row["scope"],
-            tracking_id=row["tracking_id"],
-            source=row["source"],
-            priority=row["priority"],
-            status=RunStatus(row["status"]),
-            exclusive=bool(row["exclusive"]),
-            lock_key=row["lock_key"],
-            dry_run=bool(row["dry_run"]),
-            attempt=row["attempt"],
-            max_attempts=row["max_attempts"],
-            not_before=row["not_before"],
-            cancel_requested=bool(row["cancel_requested"]),
-            created_at=row["created_at"],
-            started_at=row["started_at"],
-            finished_at=row["finished_at"],
-            worker_id=row["worker_id"],
-            host=row["host"],
-            pid=row["pid"],
-            exit_code=row["exit_code"],
-            error_code=row["error_code"],
-            error_message=row["error_message"],
-            result=json.loads(row["result"]) if row["result"] is not None else None,
-        )
-
     def describe(self) -> str:
         """One line for status listings."""
         error = f" [{self.error_code}] {self.error_message}" if self.error_code else ""
@@ -109,18 +77,3 @@ class StepRecord:
     duration_ms: float | None
     error_code: str | None
     error_message: str | None
-
-    @classmethod
-    def from_row(cls, row: sqlite3.Row) -> StepRecord:
-        return cls(
-            run_id=row["run_id"],
-            seq=row["seq"],
-            attempt=row["attempt"],
-            name=row["name"],
-            status=StepStatus(row["status"]),
-            started_at=row["started_at"],
-            finished_at=row["finished_at"],
-            duration_ms=row["duration_ms"],
-            error_code=row["error_code"],
-            error_message=row["error_message"],
-        )

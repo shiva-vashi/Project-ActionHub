@@ -13,6 +13,7 @@ from project_action_hub.core.clock import Clock
 from project_action_hub.core.tasking import RunRecord, TaskContext, TaskRegistry
 from project_action_hub.core.tasking.locks import FileLock
 from project_action_hub.tasks import declarations
+from project_action_hub.tasks.app import internals
 
 SAMPLE_TASK = "greet"
 GREETING_FILE = "greeting.txt"
@@ -90,11 +91,11 @@ def write_output(app: tasks.App, run_id: str, *, stdout: bytes | None = None, st
 
 def dead_run(app: tasks.App, run: RunRecord) -> str:
     """Leave the queued `run` as a killed worker does: running, its process started, both gone. Returns its ID."""
-    app.engine.store.claim(run.run_id, worker_id="w-dead", host="secret-host")
-    app.engine.store.set_pid(run.run_id, 4242)
+    internals(app).engine.store.claim(run.run_id, worker_id="w-dead", host="secret-host")
+    internals(app).engine.store.set_pid(run.run_id, 4242)
     return run.run_id
 
 
 def running_worker(app: tasks.App, worker_id: str = "w-live") -> AbstractContextManager[FileLock]:
     """Hold a worker's lock for the block, as a running worker does."""
-    return FileLock(app.engine.locks.worker_lock_path(worker_id)).hold(5)
+    return FileLock(internals(app).engine.locks.worker_lock_path(worker_id)).hold(5)

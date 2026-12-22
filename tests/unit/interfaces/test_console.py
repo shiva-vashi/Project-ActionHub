@@ -14,8 +14,11 @@ from project_action_hub import tasks
 from project_action_hub.core.logging import LogContext
 from project_action_hub.core.tasking import EXIT_BUSY, EXIT_CANCELLED, EXIT_FAILED, EXIT_OK, RunRecord, RunStatus
 from project_action_hub.interfaces import console
-from project_action_hub.interfaces.console.cli import command_line, exit_code_of, parse_params
+from project_action_hub.interfaces.console.params import parse_params
+from project_action_hub.interfaces.console.printing import command_line
+from project_action_hub.interfaces.console.queue_commands import exit_code_of
 from project_action_hub.tasks import maintenance
+from project_action_hub.tasks.app import internals
 
 
 @pytest.fixture
@@ -387,7 +390,7 @@ def test_cancel_running_run_reports_the_request(config_dir: Path, capsys: pytest
     # Arrange
     run_id = queued_id(config_dir, capsys)
     app = tasks.open_app(config_dir=config_dir, environ={}, configure_logs=False)
-    app.engine.store.claim(run_id, worker_id="w", host="h")
+    internals(app).engine.store.claim(run_id, worker_id="w", host="h")
 
     # Act
     code = cli(config_dir, "cancel", run_id)
@@ -497,7 +500,7 @@ def test_exit_code_of_maps_status(status: RunStatus, code: int, tmp_path: Path) 
     from helpers.app import make_app  # noqa: PLC0415
     from helpers.engine import submit  # noqa: PLC0415
 
-    record = submit(make_app(tmp_path).engine, "greet")
+    record = submit(internals(make_app(tmp_path)).engine, "greet")
     assert exit_code_of(replace(record, status=status)) == code
 
 

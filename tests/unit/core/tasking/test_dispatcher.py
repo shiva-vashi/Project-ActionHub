@@ -17,7 +17,7 @@ from helpers.engine import claim, make_engine, submit
 from helpers.repos import onboard_tool_repo
 from project_action_hub import tasks
 from project_action_hub.core.logging import LogContext
-from project_action_hub.core.processes import KillReport
+from project_action_hub.core.pids_file import KillReport
 from project_action_hub.core.tasking import (
     Dispatcher,
     Engine,
@@ -29,26 +29,27 @@ from project_action_hub.core.tasking import (
 )
 from project_action_hub.core.tasking.housekeeping import remove_older
 from project_action_hub.core.tasking.locks import FileLock
+from project_action_hub.tasks.app import internals
 
 
 @dataclass
 class FakeProcess:
     pid: int = 4242
     code: int | None = None
-    on_terminate: int | None = -15
-    terminated: bool = False
+    on_kill: int | None = -15
+    killed: bool = False
 
     def poll(self) -> int | None:
         return self.code
 
-    def terminate(self) -> None:
-        self.terminated = True
-        self.code = self.on_terminate
+    def kill(self) -> None:
+        self.killed = True
+        self.code = self.on_kill
 
 
 @dataclass
 class FakeLauncher:
-    """`execute`: run the attempt in this process at once; `hang`: never finish until terminated; `die`: exit 9
+    """`execute`: run the attempt in this process at once; `hang`: never finish until killed; `die`: exit 9
     without recording anything; `error`: raise `failure` instead of starting."""
 
     engine: Engine
@@ -361,7 +362,7 @@ def test_tick_timeout_stops_the_process_and_retries_then_fails(tmp_path: Path) -
     # Act: attempt 1 times out and is queued again
     worker.tick()
     clock.advance(61)
-    worker.tick()  # terminates
+    worker.tick()  # kills
     worker.tick()  # reaps
     after_first = engine.store.get(run.run_id)
     clock.advance(5)
@@ -374,7 +375,7 @@ def test_tick_timeout_stops_the_process_and_retries_then_fails(tmp_path: Path) -
     assert (after_first.status, after_first.error_code) == (RunStatus.QUEUED, "timeout")
     final = engine.store.get(run.run_id)
     assert (final.status, final.error_code, final.attempt) == (RunStatus.FAILED, "timeout", 2)
-    assert all(p.terminated for p in launcher.processes.values())
+    assert all(p.killed for p in launcher.processes.values())
 
 
 def test_tick_task_timeout_overrides_the_setting(tmp_path: Path) -> None:
@@ -391,7 +392,7 @@ def test_tick_task_timeout_overrides_the_setting(tmp_path: Path) -> None:
     worker.tick()
 
     # Assert
-    assert launcher.processes[run.run_id].terminated
+    assert launcher.processes[run.run_id].killed
 
 
 def test_tick_cancel_requested_stops_the_process_after_the_grace_period(tmp_path: Path) -> None:
@@ -406,9 +407,9 @@ def test_tick_cancel_requested_stops_the_process_after_the_grace_period(tmp_path
 
     # Act
     worker.tick()  # sees the request: grace starts
-    terminated_early = launcher.processes[run.run_id].terminated
+    terminated_early = launcher.processes[run.run_id].killed
     clock.advance(10)
-    worker.tick()  # grace over: terminates
+    worker.tick()  # grace over: kills
     worker.tick()  # reaps
 
     # Assert
@@ -429,8 +430,8 @@ def test_tick_force_stop_kills_the_programs_the_run_recorded_after_its_process(t
     events: list[str] = []
 
     def kill_recorded(path: Path, *, just_stopped: bool) -> KillReport:
-        terminated = launcher.processes[run.run_id].terminated
-        events.append(f"kill {path.name} after terminate={terminated}, just_stopped={just_stopped}")
+        terminated = launcher.processes[run.run_id].killed
+        events.append(f"kill {path.name} after kill={terminated}, just_stopped={just_stopped}")
         return KillReport(killed=(1,))
 
     worker = dispatcher(engine, launcher, clock)
@@ -444,7 +445,7 @@ def test_tick_force_stop_kills_the_programs_the_run_recorded_after_its_process(t
     worker.tick()
 
     # Assert
-    assert events == [f"kill {run.run_id}.pids after terminate=True, just_stopped=True"]
+    assert events == [f"kill {run.run_id}.pids after kill=True, just_stopped=True"]
 
 
 def test_tick_orphan_of_a_stopped_worker_is_abandoned_when_its_process_is_gone(tmp_path: Path) -> None:
@@ -912,8 +913,10 @@ def test_tick_never_times_out_a_repository_task_run(tmp_path: Path) -> None:
     app = make_app(tmp_path, timeout_seconds=60, max_attempts=3)
     run = tasks.queue_repo_task(app, "Tool-Repo", "make", {"count": 1}, ctx=LogContext.start())
     now = 0.0
-    launcher = FakeLauncher(app.engine, mode="hang")
-    dispatcher = Dispatcher(engine=app.engine, launcher=launcher, log=LogContext.start(), monotonic=lambda: now)
+    launcher = FakeLauncher(internals(app).engine, mode="hang")
+    dispatcher = Dispatcher(
+        engine=internals(app).engine, launcher=launcher, log=LogContext.start(), monotonic=lambda: now
+    )
     dispatcher.start()
     dispatcher.tick()
 

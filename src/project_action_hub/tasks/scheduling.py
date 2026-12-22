@@ -7,12 +7,12 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from project_action_hub.bootstrap import build_repo_catalog, build_schedule_store
+from project_action_hub.bootstrap import build_repo_catalog
 from project_action_hub.core.exceptions import AppError, InvalidRequestError
 from project_action_hub.core.logging import LogContext
 from project_action_hub.core.tasking import AlongWith, RunRecord
 from project_action_hub.ops.schedules import Schedule, ScheduleQueuer, Timing
-from project_action_hub.tasks.app import App
+from project_action_hub.tasks.app import App, internals
 from project_action_hub.tasks.repo_tasks import check_repo_task, queue_repo_task
 
 SCHEDULE_SOURCE = "schedule:"  # the source of a run a schedule queued: this and the schedule's ID
@@ -62,7 +62,7 @@ def create_schedule(  # noqa: PLR0913 - one keyword per schedule option
     now. The request is checked, and refused, as queue_repo_task() does."""
     values = dict(inputs or {})
     check_repo_task(app, repo, task, values, dry_run=dry_run)
-    schedule = build_schedule_store(app.config, clock=app.engine.clock).create(
+    schedule = internals(app).schedules.create(
         repo=repo, task=task, inputs=values, dry_run=dry_run, timing=timing, enabled=enabled
     )
     ctx.info(f"Created schedule {schedule.schedule_id}: {repo} {task}, {timing.describe()}", "schedule.created")
@@ -71,12 +71,12 @@ def create_schedule(  # noqa: PLR0913 - one keyword per schedule option
 
 def schedules(app: App) -> list[ScheduleState]:
     """Every schedule, by repository and task."""
-    return [_state(app, schedule) for schedule in build_schedule_store(app.config, clock=app.engine.clock).all()]
+    return [_state(app, schedule) for schedule in internals(app).schedules.all()]
 
 
 def get_schedule(app: App, schedule_id: int) -> ScheduleState:
     """Raises ScheduleNotFoundError."""
-    return _state(app, build_schedule_store(app.config, clock=app.engine.clock).get(schedule_id))
+    return _state(app, internals(app).schedules.get(schedule_id))
 
 
 def change_schedule(  # noqa: PLR0913 - one keyword per schedule option
@@ -92,7 +92,7 @@ def change_schedule(  # noqa: PLR0913 - one keyword per schedule option
     """Change what's given; `enabled` pauses or resumes it. Its next run is then the first one due after now, so no
     change ever starts a run at once. New inputs or a new dry-run setting are checked as queue_repo_task() does; one
     that can't run any more can still be paused, resumed or given other times. Raises ScheduleNotFoundError too."""
-    store = build_schedule_store(app.config, clock=app.engine.clock)
+    store = internals(app).schedules
     if inputs is not None or dry_run is not None:
         old = store.get(schedule_id)
         check_repo_task(
@@ -110,7 +110,7 @@ def change_schedule(  # noqa: PLR0913 - one keyword per schedule option
 
 def delete_schedule(app: App, schedule_id: int, *, ctx: LogContext) -> Schedule:
     """Delete the schedule; its runs stay. Raises ScheduleNotFoundError."""
-    schedule = build_schedule_store(app.config, clock=app.engine.clock).delete(schedule_id)
+    schedule = internals(app).schedules.delete(schedule_id)
     ctx.info(f"Deleted schedule {schedule_id}: {schedule.repo} {schedule.task}", "schedule.deleted")
     return schedule
 
@@ -123,13 +123,13 @@ def schedule_of(run: RunRecord) -> int | None:
 
 def current_time(app: App) -> datetime:
     """Now, in this machine's local time, as schedules use it."""
-    clock = app.engine.clock
+    clock = internals(app).engine.clock
     return clock.local(clock.now())
 
 
 def local_time(app: App, moment: str) -> datetime:
     """A stored time in this machine's local time, as schedules use it."""
-    return app.engine.clock.local(datetime.fromisoformat(moment))
+    return internals(app).engine.clock.local(datetime.fromisoformat(moment))
 
 
 def _state(app: App, schedule: Schedule) -> ScheduleState:
@@ -143,7 +143,7 @@ def _state(app: App, schedule: Schedule) -> ScheduleState:
 def build_schedule_queuer(app: App, ctx: LogContext) -> ScheduleQueuer:
     """What the worker queues the due schedules' runs with. It reads the repositories again first, in a catalog of its
     own, so a manifest changed since the worker started counts."""
-    own = replace(app, repos=build_repo_catalog(app.config, clock=app.engine.clock))
+    own = replace(app, repos=build_repo_catalog(app.config, clock=internals(app).engine.clock))
 
     def queue(schedule: Schedule, log: LogContext, along_with: AlongWith) -> RunRecord:
         return queue_repo_task(
@@ -157,6 +157,4 @@ def build_schedule_queuer(app: App, ctx: LogContext) -> ScheduleQueuer:
             along_with=along_with,
         )
 
-    return ScheduleQueuer(
-        store=build_schedule_store(app.config, clock=app.engine.clock), refresh=own.repos.reload, queue=queue, log=ctx
-    )
+    return ScheduleQueuer(store=internals(app).schedules, refresh=own.repos.reload, queue=queue, log=ctx)

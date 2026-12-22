@@ -4,8 +4,9 @@ Imports only point down LAYERS: a module may import from its own layer or any la
 The packages in INDEPENDENT never import each other. Every top-level module of the package must belong to a
 layer, so a new one can't slip past the rules. Relative imports are refused, as ruff refuses them.
 
-The interfaces reach the task engine only through tasks: they read no attribute called `engine`, and import nothing
-from ENGINE but ENGINE_TYPES.
+The interfaces reach everything through tasks: of the app's layers they import only INTERFACE_IMPORTS, and of tasks only
+the package itself, not its modules. They import nothing from ENGINE but ENGINE_TYPES, and read no attribute in
+HIDDEN_ATTRIBUTES.
 """
 
 import ast
@@ -41,6 +42,10 @@ ENGINE_TYPES = frozenset(
     {"EXIT_BUSY", "EXIT_CANCELLED", "EXIT_CRASHED", "EXIT_FAILED", "EXIT_OK"}
     | {"RunRecord", "RunStatus", "StepRecord", "StepStatus"}
 )
+
+# The layers an interface may import from. Of tasks, only the package: its modules are private to it.
+INTERFACE_IMPORTS = frozenset({"interfaces", "tasks", "core"})
+HIDDEN_ATTRIBUTES = frozenset({"engine", "_internals"})  # what holds the task engine
 
 # The package root (project_action_hub/__init__.py) belongs to no layer: anything may import it, and it may import
 # nothing from the project.
@@ -81,7 +86,9 @@ def check(src_root: Path, package: str = PACKAGE) -> list[Violation]:
     return violations
 
 
-def rule_broken(importer: str, importer_layer: str, imported: str, package: str) -> str | None:
+def rule_broken(  # noqa: PLR0911 - one return per rule reads best
+    importer: str, importer_layer: str, imported: str, package: str
+) -> str | None:
     """Why `importer` may not import `imported`, or None when it may."""
     if imported.startswith("."):
         return "relative import: import it absolutely"
@@ -94,7 +101,18 @@ def rule_broken(importer: str, importer_layer: str, imported: str, package: str)
         return "imports a module that is in no layer"
     if LAYERS.index(imported_layer) < LAYERS.index(importer_layer):
         return f"{importer_layer} may not import {imported_layer}, a higher layer"
+    if importer_layer == "interfaces" and (reason := interface_import_broken(imported, imported_layer, package)):
+        return reason
     return independence_broken(importer, imported, package)
+
+
+def interface_import_broken(imported: str, imported_layer: str, package: str) -> str | None:
+    """Why an interface may not import `imported`, or None when it may."""
+    if imported_layer not in INTERFACE_IMPORTS:
+        return f"interfaces may not import {imported_layer}: call tasks"
+    if imported.startswith(f"{package}.tasks."):
+        return "the modules of tasks are private to it: import the name from tasks"
+    return None
 
 
 def independence_broken(importer: str, imported: str, package: str) -> str | None:
@@ -124,10 +142,10 @@ def project_imports(tree: ast.AST, known: set[str], package: str) -> Iterator[tu
 
 
 def engine_uses(tree: ast.AST, package: str) -> Iterator[tuple[str, int]]:
-    """(what, line) for every `<something>.engine`, and every import from the task engine but ENGINE_TYPES."""
+    """(what, line) for every read of one of HIDDEN_ATTRIBUTES, and every import from the engine but ENGINE_TYPES."""
     engine = f"{package}.{ENGINE}"
     for node in ast.walk(tree):
-        if isinstance(node, ast.Attribute) and node.attr == "engine":
+        if isinstance(node, ast.Attribute) and node.attr in HIDDEN_ATTRIBUTES:
             yield ast.unparse(node), node.lineno
         elif isinstance(node, ast.Import):
             for alias in node.names:

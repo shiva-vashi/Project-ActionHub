@@ -13,7 +13,7 @@ from project_action_hub.core.config import load_config
 from project_action_hub.core.db import database_path
 from project_action_hub.core.exceptions import TaskCancelledError
 from project_action_hub.core.logging import LogContext
-from project_action_hub.core.tasking import Engine, RunRecord, TaskContext, TaskQueue, TaskRegistry, open_engine
+from project_action_hub.core.tasking import Engine, RunRecord, RunSubmitter, TaskContext, TaskRegistry, open_engine
 from project_action_hub.core.tasking.store import RunStore
 
 
@@ -109,7 +109,7 @@ def make_engine(
 
 
 def submit(engine: Engine, task: str, params: dict[str, Any] | None = None, **options: Any) -> RunRecord:
-    return TaskQueue(engine).submit(task, params, ctx=LogContext.start("trk-test"), **options)
+    return RunSubmitter(engine).submit(task, params, ctx=LogContext.start("trk-test"), **options)
 
 
 def claim(engine: Engine, run: RunRecord, worker_id: str = "worker-test") -> RunRecord:

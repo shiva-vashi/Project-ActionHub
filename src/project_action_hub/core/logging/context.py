@@ -173,8 +173,9 @@ def new_tracking_id() -> str:
     return f"trk-{uuid.uuid4().hex}"
 
 
-def new_run_id() -> str:
-    return f"run-{datetime.now(UTC):%Y%m%d-%H%M%S}-{uuid.uuid4().hex[:8]}"
+def new_run_id(moment: datetime) -> str:
+    """The ID of a run queued at `moment`."""
+    return f"run-{moment.astimezone(UTC):%Y%m%d-%H%M%S}-{uuid.uuid4().hex[:8]}"
 
 
 def is_run_id(text: str) -> bool:

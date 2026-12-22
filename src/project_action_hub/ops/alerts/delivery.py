@@ -5,15 +5,15 @@ one and ends, so a slow or dead webhook never holds up the loop. A failure is lo
 times; it never touches the run. No log line holds a webhook's URL.
 """
 
-import sqlite3
-import threading
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 from pydantic import SecretStr
 
+from project_action_hub.core.background import BackgroundWork
 from project_action_hub.core.config import AlertsSettings
+from project_action_hub.core.exceptions import StorageError
 from project_action_hub.core.logging import LogContext
 from project_action_hub.core.tasking import AlertOutbox, RunAlert, RunRecord
 from project_action_hub.ops.alerts.message import AlertMessage, run_message, webhook_body
@@ -32,28 +32,24 @@ class AlertDelivery:
     sender: WebhookSender
     title_of: Callable[[RunRecord], str]  # what a run ran, in a message's title
     log: LogContext
-    _stopping: threading.Event = field(default_factory=threading.Event)
-    _thread: threading.Thread | None = None
+    _work: BackgroundWork = field(default_factory=lambda: BackgroundWork("alerts"))
 
     def tick(self) -> None:
         """Start sending the due alerts in the background, unless that's still going. Never waits for a webhook."""
         services = self.settings.services
-        if not services or (self._thread is not None and self._thread.is_alive()):
+        if not services or not self._work.ready:
             return
         try:
             due = self.outbox.due(services)
-        except sqlite3.Error as exc:
+        except StorageError as exc:
             self.log.warning(f"Couldn't check for alerts to send: {exc}", "alert.send")
             return
         if due:
-            self._thread = threading.Thread(target=self._send_in_background, name="alerts", daemon=True)
-            self._thread.start()
+            self._work.start(self._send_in_background)
 
     def stop(self, wait_seconds: float) -> None:
         """Start no more, and give the alert being sent up to `wait_seconds`. The rest stay queued."""
-        self._stopping.set()
-        if self._thread is not None:
-            self._thread.join(wait_seconds)
+        self._work.stop(wait_seconds)
 
     def send_due(self) -> None:
         """Send every alert that's due, one after another."""
@@ -62,7 +58,7 @@ class AlertDelivery:
             self.log.child(run_id=run_id).warning(
                 f"The {service} alert was dropped: it's over a day old, or its last try was cut off", "alert.dropped"
             )
-        while not self._stopping.is_set():
+        while not self._work.stopping:
             alert = self.outbox.claim(webhooks)
             if alert is None:
                 return

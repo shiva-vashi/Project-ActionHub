@@ -16,7 +16,7 @@ from helpers.config import base_config, write_config_dir
 from helpers.engine import build_registry
 from project_action_hub.core.config import load_config
 from project_action_hub.core.logging import LogContext
-from project_action_hub.core.processes import KillReport, kill_recorded
+from project_action_hub.core.pids_file import KillReport, kill_recorded
 from project_action_hub.core.tasking import (
     AlertOutbox,
     Dispatcher,

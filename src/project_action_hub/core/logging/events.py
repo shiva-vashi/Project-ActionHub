@@ -1,24 +1,15 @@
-"""LogEvent: one structured log record, written as text for people and as ECS JSON for dashboards.
+"""LogEvent: one structured log record. The formatters write it as text for people (summary) and as ECS JSON for
+dashboards (core.logging.ecs).
 
 IDs on every event:
 
-    trace.id       tracking_id: one request, end to end (an API call, a console command, a scheduled run)
-    app.run_id     one task run
-    app.batch_id   one batch of items inside a run (optional)
+    tracking_id    one request, end to end (an API call, a console command, a scheduled run)
+    run_id         one task run
+    batch_id       one batch of items inside a run (optional)
 
-Standard Elastic Common Schema fields are used where ECS has one (event.action, event.outcome, event.duration,
-trace.id, error.*); app.* holds the rest. Extra details go in up to 10 name/value metadata slots
-(app.metadataKey1Name / app.metadataKey1Value ...), so a shared index needs no new mapping per app.
-
-The documents follow Metrics-Nest's shared event schema (its elasticsearch/index-template.json). Where in the app an
-event came from uses the template's three-level grouping:
-
-    app.channel    scope
-    app.playlist   task
-    app.topic      step
+Extra details go in `metadata`, written as up to 10 name/value slots.
 """
 
-import socket
 import traceback
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -26,16 +17,9 @@ from typing import Any
 
 from project_action_hub.core.logging.errors import classify_error
 
-ECS_VERSION = "8.11.0"
 METADATA_SLOTS = 10
 MAX_SLOT_NAME = 64
 MAX_SLOT_VALUE = 256
-MAX_MESSAGE = 2048
-MAX_STACK_TRACE = 16384
-HOSTNAME = socket.gethostname()
-APP_SCHEMA = 1  # app.schema: the version of the shared Metrics-Nest event schema these documents follow
-# Python level names the shared schema doesn't have, and what's written for them.
-LEVEL_NAMES = {"critical": "error", "fatal": "error", "warn": "warning"}
 
 
 class Category(StrEnum):
@@ -109,56 +93,6 @@ class LogEvent:
             parts.append(f"[{self.error.code}] {self.error.type}: {self.error.message}")
         return " ".join(parts)
 
-    def to_ecs(self, *, service_name: str, service_version: str) -> dict[str, Any]:
-        doc: dict[str, Any] = {
-            "@timestamp": self.timestamp,
-            "message": truncate(self.summary(), MAX_MESSAGE),
-            "log": {"level": ecs_level(self.level), "logger": self.logger},
-            "ecs": {"version": ECS_VERSION},
-            "service": {"name": service_name, "version": service_version},
-            "host": {"name": HOSTNAME},
-            "event": {
-                "kind": "event",
-                "dataset": self.category,
-                "action": self.operation,
-                "outcome": self.outcome,
-                "start": self.start_time,
-                "end": self.end_time,
-                # ECS durations are nanoseconds.
-                "duration": int(self.duration_ms * 1_000_000) if self.duration_ms is not None else None,
-            },
-            "trace": {"id": self.tracking_id},
-            "app": {
-                "run_id": self.run_id,
-                "batch_id": self.batch_id,
-                "schema": APP_SCHEMA,
-                # The shared template's three-level grouping, reused for scope, task and step.
-                "channel": self.scope,
-                "playlist": self.task,
-                "topic": self.step,
-                "retryable": self.error.retryable if self.error else None,
-            },
-        }
-        for i, (name, value) in enumerate(self.metadata_slots(), 1):
-            doc["app"][f"metadataKey{i}Name"] = name
-            doc["app"][f"metadataKey{i}Value"] = value
-        if len(self.metadata) > METADATA_SLOTS:
-            doc["app"]["metadataDropped"] = len(self.metadata) - METADATA_SLOTS
-        if self.error:
-            doc["error"] = {
-                "type": self.error.type,
-                "code": self.error.code,
-                "message": truncate(self.error.message, MAX_MESSAGE),
-                "stack_trace": truncate(self.error.stack_trace, MAX_STACK_TRACE),
-            }
-        return compact(doc)
-
-
-def ecs_level(level: str) -> str:
-    """The level as the shared schema spells it: debug, info, warning or error (CRITICAL is written as error)."""
-    name = level.lower()
-    return LEVEL_NAMES.get(name, name)
-
 
 def slot_value(value: object) -> str:
     """A metadata value as text. Numbers stay plain digits so an index can sum and average them."""
@@ -176,13 +110,3 @@ def slot_value(value: object) -> str:
 def truncate(text: str, limit: int) -> str:
     marker = "… [truncated]"
     return text if len(text) <= limit else text[: limit - len(marker)] + marker
-
-
-def compact(data: dict[str, Any]) -> dict[str, Any]:
-    """`data` without None, "" or empty objects, so documents only carry fields that were set."""
-    out: dict[str, Any] = {}
-    for key, value in data.items():
-        cleaned = compact(value) if isinstance(value, dict) else value
-        if cleaned not in (None, "", {}):
-            out[key] = cleaned
-    return out

@@ -7,6 +7,8 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any
 
+from jsonschema import Draft202012Validator, FormatChecker
+
 from project_action_hub.core.exceptions import InvalidRequestError, RepoCatalogError
 
 VALIDATOR_FILE = "validate.py"
@@ -32,9 +34,9 @@ class ContractValidator:
         return problems
 
     def input_problems(self, schema: Mapping[str, Any], inputs: Mapping[str, Any]) -> list[str]:
-        """Every way `inputs` break a task's inputs schema (types, enums, ranges), one line each. Uses the
-        jsonschema package the contract's validate.py imports."""
-        validator = self._module.Draft202012Validator(dict(schema), format_checker=self._module.FormatChecker())
+        """Every way `inputs` break a task's inputs schema (types, enums, ranges), one line each. The
+        contract defines that schema as JSON Schema draft 2020-12, which validate.py checks with this package too."""
+        validator = Draft202012Validator(dict(schema), format_checker=FormatChecker())
         problems = []
         for error in sorted(validator.iter_errors(dict(inputs)), key=lambda e: list(e.absolute_path)):
             location = "/".join(str(p) for p in error.absolute_path)

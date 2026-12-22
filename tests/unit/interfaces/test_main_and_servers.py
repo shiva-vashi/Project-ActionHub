@@ -20,7 +20,7 @@ from project_action_hub.core.exceptions import (
     ScheduleNotFoundError,
     UnknownTaskError,
 )
-from project_action_hub.interfaces import console, http, server_cli
+from project_action_hub.interfaces import console, http, listening, server_cli
 
 
 def test_main_sends_api_and_web_to_their_servers_and_the_rest_to_the_console(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -103,7 +103,7 @@ def test_server_main_errors_return_non_zero(
     [("127.0.0.1", True), ("::1", True), ("localhost", True), ("0.0.0.0", False), ("example.com", False)],  # noqa: S104
 )
 def test_is_loopback(host: str, loopback: bool) -> None:
-    assert http.is_loopback(host) is loopback
+    assert listening.is_loopback(host) is loopback
 
 
 @pytest.mark.parametrize(

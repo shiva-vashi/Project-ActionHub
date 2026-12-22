@@ -135,7 +135,7 @@ class OrderStore(SqliteStore):
 ```
 
 Each `_connect()` is a connection of its own, closed after the block. Wrap changes that must happen together in
-`transaction(conn)`, also from `core.db`.
+`transaction(conn)`, also from `core.db`. A failed call is raised as `StorageError` (`core.exceptions`).
 
 ## 6. Test it
 
@@ -143,8 +143,9 @@ Follow `tests/unit/ops/test_reports.py`, in `tests/unit/` under the same path as
 
 - test `utilities` and `services` directly (`LocalFiles` on `tmp_path`);
 - test the task end to end: `helpers.app.make_app(tmp_path)` gives an app on a temporary config folder;
-  `app.queue.submit(...)`, `app.engine.store.claim(...)` and `execute_run(...)` run it in the test; then assert the
-  run's `status` and `result`, the steps in `app.queue.steps(run_id)`, and the files under the output folder;
+  `app.queue.submit(...)`, `internals(app).engine.store.claim(...)` (`internals` is in `tasks/app.py`) and
+  `execute_run(...)` run it in the test; then assert the run's `status` and `result`, the steps in
+  `app.queue.steps(run_id)`, and the files under the output folder;
 - cover the dry run and the failure paths.
 
 Name tests `test_<unit>_<scenario>_<expected>`, body Arrange / Act / Assert. Coverage must stay at 80% or more.

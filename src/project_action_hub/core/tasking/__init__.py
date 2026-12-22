@@ -18,6 +18,7 @@ from project_action_hub.core.tasking.orphans import reconcile_orphans
 from project_action_hub.core.tasking.queue import TaskQueue
 from project_action_hub.core.tasking.registry import NoParams, TaskRegistry, TaskSpec
 from project_action_hub.core.tasking.store import AlongWith
+from project_action_hub.core.tasking.submission import RunSubmitter
 
 __all__ = [
     "EXIT_BUSY",
@@ -35,6 +36,7 @@ __all__ = [
     "RunProcess",
     "RunRecord",
     "RunStatus",
+    "RunSubmitter",
     "RunTracker",
     "Step",
     "StepRecord",

@@ -3,24 +3,28 @@
 from importlib.resources import files
 
 from project_action_hub.core.db import MigrationSource
+from project_action_hub.ops.repo_tasks.environment import repo_environment
 from project_action_hub.ops.repo_tasks.output import OutputStream, output_tail, output_text
+from project_action_hub.ops.repo_tasks.params import (
+    REPO_TASK,
+    RepoTaskParams,
+    is_repo_task,
+    repo_inputs_of,
+    repo_task_of,
+    run_title,
+)
 from project_action_hub.ops.repo_tasks.runner import (
     CommandRunner,
     RepoRunError,
     RepoRunTools,
-    RepoTaskParams,
     outcome_of,
-    repo_environment,
     run_repo_task,
 )
 from project_action_hub.ops.repo_tasks.store import (
-    REPO_TASK,
     RepoRunItem,
     RepoRunLog,
     RepoRunProgress,
     RepoRunStore,
-    is_repo_task,
-    run_title,
 )
 
 MIGRATIONS = MigrationSource("repo_tasks", files("project_action_hub.ops.repo_tasks").joinpath("migrations"))
@@ -42,6 +46,8 @@ __all__ = [
     "output_tail",
     "output_text",
     "repo_environment",
+    "repo_inputs_of",
+    "repo_task_of",
     "run_repo_task",
     "run_title",
 ]

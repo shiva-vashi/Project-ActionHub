@@ -5,7 +5,7 @@ from collections.abc import Sequence
 from fastapi import FastAPI
 
 from project_action_hub import tasks
-from project_action_hub.interfaces.http import check_bind
+from project_action_hub.interfaces.listening import check_bind
 from project_action_hub.interfaces.server_cli import server_main
 from project_action_hub.interfaces.web.app import create_app
 
@@ -13,7 +13,7 @@ from project_action_hub.interfaces.web.app import create_app
 def build(app: tasks.App) -> tuple[FastAPI, str, int]:
     """The web UI and where it listens. It has no sign-in, so it only listens on this machine."""
     server = app.config.settings.server
-    check_bind(server, what="web UI", allow_remote=False)
+    check_bind(server, what="web UI")
     return create_app(app), server.host, server.web_port
 
 

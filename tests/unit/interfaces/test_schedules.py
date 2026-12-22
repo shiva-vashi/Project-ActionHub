@@ -16,6 +16,7 @@ from project_action_hub import tasks
 from project_action_hub.core.logging import LogContext
 from project_action_hub.core.tasking import EXIT_FAILED, EXIT_OK, RunStatus
 from project_action_hub.interfaces import api, console, web
+from project_action_hub.tasks.app import internals
 from project_action_hub.tasks.scheduling import build_schedule_queuer
 
 CTX = LogContext.start("trk-schedules")
@@ -42,7 +43,7 @@ def add(app: tasks.App, **options: Any) -> int:
 
 def queue_due(app: tasks.App, after: timedelta) -> None:
     """Move the clock on by `after`, and let a worker queue what's due then."""
-    clock = app.engine.clock
+    clock = internals(app).engine.clock
     assert isinstance(clock, FakeClock)
     clock.advance(after.total_seconds())
     build_schedule_queuer(app, CTX).queue_due()
@@ -109,8 +110,8 @@ def test_list_shows_next_run_last_run_and_result(app: tasks.App) -> None:
     schedule_id = add(app)
     queue_due(app, timedelta(hours=1))
     [run] = app.queue.queued()
-    app.engine.store.claim(run.run_id, worker_id="w", host="h")
-    app.engine.store.finish(run.run_id, RunStatus.FAILED, exit_code=1)
+    internals(app).engine.store.claim(run.run_id, worker_id="w", host="h")
+    internals(app).engine.store.finish(run.run_id, RunStatus.FAILED, exit_code=1)
 
     # Act
     text = pages(app).get("/schedules").text
@@ -145,7 +146,7 @@ def test_pages_say_when_no_worker_is_running(app: tasks.App) -> None:
 def test_overdue_and_skipped_times_show(app: tasks.App) -> None:
     # Arrange: one run waits, so the next day's time is skipped
     http, schedule_id = pages(app), add(app)
-    clock = app.engine.clock
+    clock = internals(app).engine.clock
     assert isinstance(clock, FakeClock)
     clock.advance(3600)
     overdue = http.get("/schedules").text

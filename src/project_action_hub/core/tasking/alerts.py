@@ -1,21 +1,21 @@
 """The alert outbox (run_alerts): which finished runs still need an alert sent, and to which webhook service.
 
-RunStore.finish() writes the rows in the transaction that records a run's end, so whichever process records it, an
+AlertRules.queue() writes the rows in the transaction that records a run's end, so whichever process records it, an
 alert is queued exactly once and survives that process. Sending is someone else's job (ops.alerts): it claims an alert,
 sends it, then reports back. A claim moves the alert's next try on, so two senders never hold the same one, and the
 alert of a sender that died is tried again. That can send it twice, when the sender died between sending and saying so.
 """
 
 import json
-import sqlite3
 from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import timedelta
 
 from project_action_hub.core.clock import to_iso
 from project_action_hub.core.config import AlertsSettings
-from project_action_hub.core.db import SqliteStore, transaction
+from project_action_hub.core.db import OpenTransaction, SqliteStore, transaction
 from project_action_hub.core.tasking.models import RunRecord, RunStatus
+from project_action_hub.core.tasking.rows import run_record
 
 MAX_TRIES = 6
 RETRY_SECONDS = 60.0  # wait after the first failed try; four times as long after each later one: 5.7 hours in all
@@ -37,10 +37,10 @@ class AlertRules:
         statuses = {RunStatus.FAILED, RunStatus.SUCCEEDED} if settings.on_success else {RunStatus.FAILED}
         return cls(services=settings.services, statuses=frozenset(statuses))
 
-    def queue(self, conn: sqlite3.Connection, run_id: str, status: RunStatus, now: str) -> None:
-        """Queue the alerts of a run that just ended, in the caller's transaction."""
+    def queue(self, tx: OpenTransaction, run_id: str, status: RunStatus, now: str) -> None:
+        """Queue the alerts of a run that just ended, in the transaction that records its end (RunStore.on_finish)."""
         if status in self.statuses:
-            conn.executemany(
+            tx.connection.executemany(
                 "INSERT INTO run_alerts (run_id, service, created_at, next_try_at) VALUES (?, ?, ?, ?)",
                 [(run_id, service, now, now) for service in self.services],
             )
@@ -91,7 +91,7 @@ class AlertOutbox(SqliteStore):
                 return None
             alert = rows[0]
             run = conn.execute("SELECT * FROM task_runs WHERE run_id = ?", (alert["run_id"],)).fetchone()
-        return RunAlert(run=RunRecord.from_row(run), service=alert["service"], tries=alert["tries"])
+        return RunAlert(run=run_record(run), service=alert["service"], tries=alert["tries"])
 
     def sent(self, alert: RunAlert) -> None:
         """The alert was sent: it's done."""

@@ -56,7 +56,7 @@ class TaskContext:
     output_dir: Path  # <output_dir>/<run_id>: created before the task starts
     tracker: RunTracker
     clock: Clock
-    pids_file: Path | None = None  # where a program the task starts keeps its process ID (see core.processes)
+    pids_file: Path | None = None  # where a program the task starts keeps its process ID (see core.pids_file)
 
     @property
     def dry_run(self) -> bool:

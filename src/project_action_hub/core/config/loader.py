@@ -45,7 +45,8 @@ DEFAULT_ENVIRONMENT = Environment.DEV
 
 # A key whose name contains one of these holds a secret: never in a committed file, masked by describe().
 SECRET_WORDS = ("password", "secret", "token", "api_key", "apikey", "private_key", "webhook_url")
-WEBHOOK_WORD = "webhook_url"  # anyone who has a webhook URL can post with it, so only the secrets file may hold it
+# Secrets that may not be in config.local.json either: anyone who has a webhook URL can post with it.
+SECRETS_FILE_ONLY = ("webhook_url",)
 SCOPE_NAME = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 
 type JsonObject = dict[str, Any]
@@ -100,7 +101,7 @@ def load_config(
     apply(read_json(folder / env_file), label(folder, env_file), committed=True)
     if env is Environment.DEV:
         local = read_json(folder / LOCAL_FILE)
-        check_no_webhook_urls(local or {}, label(folder, LOCAL_FILE))
+        check_allowed_locally(local or {}, label(folder, LOCAL_FILE))
         apply(local, label(folder, LOCAL_FILE), committed=False)
     secrets_path, secrets_source, secrets_required = secrets_location(folder, environ)
     secrets = read_json(secrets_path, required=secrets_required)
@@ -108,8 +109,8 @@ def load_config(
         check_only_secrets(secrets, secrets_source)
         apply(secrets, secrets_source, committed=False)
     if scope is not None:
-        scope_file = f"{SCOPES_DIR}/{check_scope(scope)}.json"
-        apply(read_json(folder / scope_file, required=True), label(folder, scope_file), committed=True)
+        path = scope_file(folder, scope)
+        apply(read_json(path, required=True), label(folder, f"{SCOPES_DIR}/{path.name}"), committed=True)
     for name, layer in environment_layers(environ):
         apply(layer, f"env {name}", committed=False)
     if overrides:
@@ -141,6 +142,11 @@ def check_scope(scope: str) -> str:
     if not SCOPE_NAME.match(scope):
         raise ConfigError(f"Scope {scope!r} isn't a valid name: lowercase letters, digits, '-' and '_' only")
     return scope
+
+
+def scope_file(config_dir: Path, scope: str) -> Path:
+    """Where the changes of `scope` live. Raises ConfigError when it isn't a valid name."""
+    return config_dir / SCOPES_DIR / f"{check_scope(scope)}.json"
 
 
 def read_json(path: Path, *, required: bool = False) -> JsonObject | None:
@@ -235,9 +241,10 @@ def check_no_secrets(layer: Mapping[str, Any], source: str) -> None:
             )
 
 
-def check_no_webhook_urls(layer: Mapping[str, Any], source: str) -> None:
+def check_allowed_locally(layer: Mapping[str, Any], source: str) -> None:
+    """Refuse a secret of SECRETS_FILE_ONLY in config.local.json."""
     for dotted, value in flatten(layer).items():
-        if WEBHOOK_WORD in dotted.lower() and value not in (None, ""):
+        if any(word in dotted.lower() for word in SECRETS_FILE_ONLY) and value not in (None, ""):
             variable = OVERRIDE_PREFIX + dotted.upper().replace(".", "__")
             raise ConfigError(f"{source}: {dotted!r} may only be set in {SECRETS_FILE} or with {variable}")
 

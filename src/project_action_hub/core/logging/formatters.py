@@ -7,6 +7,7 @@ from dataclasses import replace
 from datetime import UTC, datetime
 
 from project_action_hub.core.logging.context import current
+from project_action_hub.core.logging.ecs import ecs_document
 from project_action_hub.core.logging.events import Category, ErrorInfo, LogEvent, Outcome
 
 TEXT_FORMAT_DATE = "%Y-%m-%d %H:%M:%S"
@@ -63,5 +64,6 @@ class EcsJsonFormatter(logging.Formatter):
         self.service_version = service_version
 
     def format(self, record: logging.LogRecord) -> str:
-        doc = event_from_record(record).to_ecs(service_name=self.service_name, service_version=self.service_version)
+        event = event_from_record(record)
+        doc = ecs_document(event, service_name=self.service_name, service_version=self.service_version)
         return json.dumps(doc, ensure_ascii=False, default=str)

@@ -210,6 +210,7 @@ def test_check_third_party_and_stdlib_imports_are_ignored(tmp_path: Path) -> Non
     [
         ("def show(app, run_id):\n    return app.engine.store.get(run_id)\n", "app.engine"),
         ("class Pages:\n    def now(self):\n        return self.app.engine.clock.now()\n", "self.app.engine"),
+        ("def show(app):\n    return app._internals\n", "app._internals"),
         ("import json\nfrom project_action_hub.core.tasking import Engine\n", "project_action_hub.core.tasking.Engine"),
         ("\nfrom project_action_hub.core.tasking.store import RunStore\n", "project_action_hub.core.tasking.store"),
         ("\nfrom project_action_hub.core import tasking\n", "project_action_hub.core.tasking"),
@@ -241,6 +242,41 @@ def test_check_interface_reads_run_types_or_tasks_uses_the_engine_allows_it(tmp_
             "interfaces.web.app": "from project_action_hub.core.tasking import EXIT_OK, RunRecord, StepRecord\n",
             "tasks": "from project_action_hub.core.tasking import Engine\ndef get(app):\n    return app.engine.store\n",
         },
+    )
+
+    # Act
+    violations = check(src)
+
+    # Assert
+    assert violations == []
+
+
+@pytest.mark.parametrize(
+    ("imported", "reason"),
+    [
+        ("bootstrap", "interfaces may not import bootstrap: call tasks"),
+        ("ops.alerts", "interfaces may not import ops: call tasks"),
+        ("services.files", "interfaces may not import services: call tasks"),
+        ("tasks.app", "the modules of tasks are private to it: import the name from tasks"),
+    ],
+)
+def test_check_interface_imports_past_tasks_reports_it(tmp_path: Path, imported: str, reason: str) -> None:
+    # Arrange
+    src = package(tmp_path, **{imported: "", "interfaces.web.app": f"import project_action_hub.{imported}\n"})
+
+    # Act
+    violations = check(src)
+
+    # Assert
+    assert [(v.imported, v.reason) for v in violations] == [(f"project_action_hub.{imported}", reason)]
+
+
+def test_check_interface_imports_tasks_core_and_shared_interface_code_allows_it(tmp_path: Path) -> None:
+    # Arrange
+    code = "from project_action_hub import tasks\nfrom project_action_hub.core import config\n"
+    code += "from project_action_hub.interfaces import http\n"
+    src = package(
+        tmp_path, **{"tasks.__init__": "", "core.config": "", "interfaces.http": "", "interfaces.web.app": code}
     )
 
     # Act

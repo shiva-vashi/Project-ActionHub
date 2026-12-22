@@ -7,7 +7,7 @@ from fastapi import FastAPI
 from project_action_hub import tasks
 from project_action_hub.core.exceptions import ConfigError
 from project_action_hub.interfaces.api.app import create_app
-from project_action_hub.interfaces.http import is_loopback
+from project_action_hub.interfaces.listening import is_loopback
 from project_action_hub.interfaces.server_cli import server_main
 
 

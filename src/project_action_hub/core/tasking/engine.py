@@ -8,10 +8,11 @@ from dataclasses import dataclass, field
 
 from project_action_hub.core.clock import Clock, SystemClock
 from project_action_hub.core.config import LoadedConfig, ensure_folders, load_config
-from project_action_hub.core.db import CORE_MIGRATIONS, MigrationSource, database_path
+from project_action_hub.core.db import MigrationSource, database_path
 from project_action_hub.core.tasking.alerts import AlertRules
 from project_action_hub.core.tasking.locks import LockFolder
 from project_action_hub.core.tasking.registry import TaskRegistry
+from project_action_hub.core.tasking.schema import Schema
 from project_action_hub.core.tasking.store import RunStore
 
 LOCKS_DIR = "locks"
@@ -64,8 +65,9 @@ def open_engine(
     ensure_folders(config.paths)
     clock = clock or SystemClock()
     locks = LockFolder(config.paths.metadata_dir / LOCKS_DIR, config.settings.tasks.max_concurrent)
-    store = RunStore(database_path(config.paths.metadata_dir), clock, AlertRules.of(config.settings.alerts))
-    store.initialize(locks.migrate_lock_path, (CORE_MIGRATIONS, *migrations))
+    database = database_path(config.paths.metadata_dir)
+    Schema(database, clock).upgrade(locks.migrate_lock_path, migrations)
+    store = RunStore(database, clock, on_finish=(AlertRules.of(config.settings.alerts).queue,))
     return Engine(
         registry=registry,
         store=store,

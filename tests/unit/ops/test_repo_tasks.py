@@ -6,7 +6,6 @@ import itertools
 import json
 import logging
 import os
-import sqlite3
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -19,7 +18,7 @@ from helpers.app import make_app
 from helpers.repos import onboard_tool_repo
 from project_action_hub import tasks
 from project_action_hub.bootstrap import build_repo_run_store, manifest_snapshot_dir
-from project_action_hub.core.exceptions import TaskCancelledError
+from project_action_hub.core.exceptions import StorageUnavailableError, TaskCancelledError
 from project_action_hub.core.logging import LogContext
 from project_action_hub.core.tasking import RunRecord, RunStatus, TaskContext
 from project_action_hub.core.tasking.locks import FileLock
@@ -38,6 +37,7 @@ from project_action_hub.ops.repo_tasks.events import EventProblem, EventReader
 from project_action_hub.services.commands import Command, CommandResult, Watch
 from project_action_hub.services.repos import read_snapshot
 from project_action_hub.tasks import declarations
+from project_action_hub.tasks.app import internals
 
 CTX = LogContext.start("trk-repo-tasks")
 TIME = "2026-12-17T06:00:00+05:30"
@@ -84,8 +84,8 @@ def failing(error: Exception) -> Callable[..., Any]:
     return flaky(print, lambda _: True, error)
 
 
-def locked() -> sqlite3.OperationalError:
-    return sqlite3.OperationalError("database is locked")
+def locked() -> StorageUnavailableError:
+    return StorageUnavailableError("database is locked")
 
 
 def warnings(caplog: pytest.LogCaptureFixture) -> list[str]:
@@ -132,7 +132,7 @@ class Harness:
             ctx=CTX,
             dry_run=dry_run,
         )
-        store = self.app.engine.store
+        store = internals(self.app).engine.store
         claimed = store.claim(run.run_id, worker_id="worker-test", host="host")
         assert claimed is not None
         output = self.app.config.paths.output_dir / run.run_id
@@ -475,7 +475,7 @@ def test_run_repo_task_cancel_request_stops_the_command(hub: Harness) -> None:
     ctx = hub.context()
 
     def script(command: Command, watch: Watch) -> CommandResult:
-        hub.app.engine.store.request_cancel(ctx.run.run_id)
+        internals(hub.app).engine.store.request_cancel(ctx.run.run_id)
         return CommandResult(exit_code=1, stopped=watch())
 
     # Act
@@ -512,7 +512,7 @@ def test_run_repo_task_exclusive_task_waits_for_the_repo_lock_until_cancelled(
     ctx = hub.context()
     held = FileLock(hub.tmp_path / "locks" / "Tool-Repo.lock")
     assert held.try_acquire()
-    monkeypatch.setattr(time, "sleep", lambda _: hub.app.engine.store.request_cancel(ctx.run.run_id))
+    monkeypatch.setattr(time, "sleep", lambda _: internals(hub.app).engine.store.request_cancel(ctx.run.run_id))
 
     # Act
     try:
@@ -728,7 +728,7 @@ def test_run_repo_task_failing_cancel_check_is_repeated_on_the_next_poll(
     polls: list[str | None] = []
 
     def script(command: Command, watch: Watch) -> CommandResult:
-        store = hub.app.engine.store
+        store = internals(hub.app).engine.store
         store.request_cancel(ctx.run.run_id)
         check = flaky(store.is_cancel_requested, lambda call: call == 1, locked())
         monkeypatch.setattr(store, "is_cancel_requested", check)
@@ -750,7 +750,7 @@ def test_run_repo_task_timeout_stops_the_command_when_the_database_fails(
         monkeypatch.setattr(RepoRunStore, method, failing(locked()))
 
     def script(command: Command, watch: Watch) -> CommandResult:
-        monkeypatch.setattr(hub.app.engine.store, "is_cancel_requested", failing(locked()))
+        monkeypatch.setattr(internals(hub.app).engine.store, "is_cancel_requested", failing(locked()))
         return CommandResult(exit_code=1, stopped=watch())
 
     # Act / Assert
@@ -956,7 +956,7 @@ def run_until_finished(hub: Harness, monkeypatch: pytest.MonkeyPatch, run: RunRe
 
     monkeypatch.setattr(declarations, "build_repo_run_tools", tools)
     while not hub.app.queue.get(run.run_id).finished:
-        assert hub.app.engine.store.next_ready() is not None, "the run waits instead of ending"
+        assert internals(hub.app).engine.store.next_ready() is not None, "the run waits instead of ending"
         tasks.run_here(hub.app, run.run_id)
     return ran
 
@@ -1093,14 +1093,14 @@ def test_a_safe_task_waits_for_its_backoff_before_the_next_attempt(
     record = hub.app.queue.get(run.run_id)
     assert (record.status, record.error_code) == (RunStatus.QUEUED, "repo_failed")
     assert record.not_before is not None
-    assert hub.app.engine.store.next_ready() is None
+    assert internals(hub.app).engine.store.next_ready() is None
 
 
 def requeue_after(hub: Harness, outcome: str | None, *, error_code: str, message: str) -> RunRecord:
     """A run whose first attempt is over and which waits for the second, as an older ActionHub left it. `outcome` is
     the command's, None when it never started."""
     run = queue_make(hub)
-    store = hub.app.engine.store
+    store = internals(hub.app).engine.store
     store.claim(run.run_id, worker_id="w-old", host="host")
     hub.store.start(run.run_id, attempt=1, repo="Tool-Repo", task="make", argv=["tool"])
     if outcome is not None:

@@ -1,15 +1,13 @@
-"""What the API and the web UI share: request tracking, the Host check, an error's status, plain-text answers,
-and starting the server.
+"""What the API and the web UI share: request tracking, the Host check, an error's status and plain-text
+answers.
 
 Every request gets a LogContext: the caller's X-Tracking-ID (or X-Request-ID) when it's valid, else a new ID. The
 response carries it back in X-Tracking-ID, and one http.request event logs the method, path, status and duration.
 """
 
-import ipaddress
 import time
 from collections.abc import Awaitable, Callable, Iterator
 
-import uvicorn
 from fastapi import FastAPI, Request, Response, status
 from fastapi.responses import StreamingResponse
 from starlette.middleware.trustedhost import TrustedHostMiddleware
@@ -86,22 +84,3 @@ def error_status(exc: AppError) -> int:
 def plain_text(chunks: Iterator[str]) -> StreamingResponse:
     """Untrusted text, streamed as text/plain in UTF-8. The browser is told not to guess another type from it."""
     return StreamingResponse(chunks, media_type="text/plain", headers={"X-Content-Type-Options": "nosniff"})
-
-
-def is_loopback(host: str) -> bool:
-    if host == "localhost":
-        return True
-    try:
-        return ipaddress.ip_address(host).is_loopback
-    except ValueError:
-        return False
-
-
-def check_bind(server: ServerSettings, *, what: str, allow_remote: bool) -> None:
-    """Refuse to listen beyond this machine unless `allow_remote`."""
-    if not allow_remote and not is_loopback(server.host):
-        raise ConfigError(f"The {what} only listens on this machine; server.host is {server.host!r}")
-
-
-def serve(app: FastAPI, host: str, port: int) -> None:  # pragma: no cover - blocks until stopped
-    uvicorn.run(app, host=host, port=port, log_config=None)

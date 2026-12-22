@@ -19,12 +19,14 @@ from project_action_hub.core.exceptions import (
     InvalidRequestError,
     OutputNotFoundError,
     RepoNotFoundError,
+    StorageUnavailableError,
     UnknownTaskError,
 )
 from project_action_hub.core.logging import LogContext, shutdown_logging
 from project_action_hub.core.tasking import EXIT_BUSY, EXIT_OK, RunStatus
 from project_action_hub.core.tasking.locks import FileLock, release_all
 from project_action_hub.tasks import runs
+from project_action_hub.tasks.app import internals
 
 CTX = LogContext.start("trk-tasks")
 
@@ -127,7 +129,7 @@ def test_run_here_slots_busy_leaves_the_run_queued(tmp_path: Path) -> None:
     # Arrange
     app = make_app(tmp_path)
     run = app.queue.submit("greet", ctx=CTX)
-    taken = app.engine.locks.slots.acquire(exclusive=False)
+    taken = internals(app).engine.locks.slots.acquire(exclusive=False)
     assert taken is not None
 
     # Act
@@ -146,11 +148,11 @@ def test_run_here_busy_repository_leaves_the_run_queued(tmp_path: Path) -> None:
     # Arrange: a live worker runs an exclusive task of the repository, and a slot is free
     onboard_tool_repo(tmp_path)
     app = make_app(tmp_path, max_concurrent=2)
-    app.engine.store.claim(queue_make(app), worker_id="w-live", host="h")
+    internals(app).engine.store.claim(queue_make(app), worker_id="w-live", host="h")
     run_id = queue_make(app)
 
     # Act
-    with FileLock(app.engine.locks.worker_lock_path("w-live")).hold(5):
+    with FileLock(internals(app).engine.locks.worker_lock_path("w-live")).hold(5):
         code = tasks.run_here(app, run_id)
 
     # Assert
@@ -163,7 +165,7 @@ def test_run_here_dead_run_of_the_repository_is_abandoned_not_busy(tmp_path: Pat
     onboard_tool_repo(tmp_path)
     app = make_app(tmp_path)
     dead = queue_make(app)
-    app.engine.store.claim(dead, worker_id="w-dead", host="h")
+    internals(app).engine.store.claim(dead, worker_id="w-dead", host="h")
     run_id = queue_make(app)
 
     # Act
@@ -217,7 +219,7 @@ def test_run_claimed_executes_with_the_run_s_own_log_files(tmp_path: Path) -> No
     # Arrange
     app = make_app(tmp_path)
     run = app.queue.submit("greet", ctx=CTX)
-    app.engine.store.claim(run.run_id, worker_id="w", host="h")
+    internals(app).engine.store.claim(run.run_id, worker_id="w", host="h")
     environ = {"APP_CONFIG_DIR": str(app.config.config_dir)}
 
     # Act
@@ -236,7 +238,7 @@ def test_run_claimed_scoped_run_keeps_the_given_variables(tmp_path: Path) -> Non
     environ = {"APP_CONFIG_DIR": str(folder), "APP__APP__NAME": "from-variable"}
     app = tasks.open_app(environ=environ, configure_logs=False, registry=build_registry())
     run = app.queue.submit("per-scope", scope="alpha", ctx=CTX)
-    app.engine.store.claim(run.run_id, worker_id="w", host="h")
+    internals(app).engine.store.claim(run.run_id, worker_id="w", host="h")
 
     # Act
     tasks.run_claimed(run.run_id, environ=environ, registry=build_registry())
@@ -320,7 +322,7 @@ def test_run_worker_sends_the_alert_of_a_run_the_console_found_dead(
 
 def test_open_app_custom_registry_is_used(tmp_path: Path) -> None:
     app = make_app(tmp_path, registry=build_registry())
-    assert app.engine.registry.find("echo") is not None
+    assert internals(app).engine.registry.find("echo") is not None
 
 
 # Repository tasks
@@ -477,7 +479,7 @@ def test_record_dead_runs_abandons_only_runs_whose_worker_is_gone(tmp_path: Path
     app = make_app(tmp_path)
     dead = dead_run(app, app.queue.submit("greet", ctx=CTX))
     alive = app.queue.submit("greet", ctx=CTX).run_id
-    app.engine.store.claim(alive, worker_id="w-live", host="h")
+    internals(app).engine.store.claim(alive, worker_id="w-live", host="h")
 
     # Act
     with running_worker(app):
@@ -498,7 +500,7 @@ def test_record_dead_runs_busy_database_is_logged_not_raised(
     app = make_app(tmp_path)
 
     def locked(*_: object, **__: object) -> None:
-        raise sqlite3.OperationalError("database is locked")
+        raise StorageUnavailableError("database is locked")
 
     monkeypatch.setattr(runs, "reconcile_orphans", locked)
 

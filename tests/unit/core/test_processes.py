@@ -1,4 +1,4 @@
-"""Tests for core.processes: the pids file a run's process keeps, and killing what it records."""
+"""Tests for core.pids_file and core.processes: the pids file a run's process keeps, and killing what it records."""
 
 import os
 import subprocess
@@ -8,15 +8,9 @@ from pathlib import Path
 
 import pytest
 
-from project_action_hub.core import processes
-from project_action_hub.core.processes import (
-    KillReport,
-    forget_pid,
-    kill_recorded,
-    process_identity,
-    record_pid,
-    recorded_pids,
-)
+from project_action_hub.core import pids_file
+from project_action_hub.core.pids_file import KillReport, forget_pid, kill_recorded, record_pid, recorded_pids
+from project_action_hub.core.processes import process_identity
 
 
 def test_record_and_forget_pids_keep_the_file_in_step(tmp_path: Path) -> None:
@@ -82,9 +76,9 @@ class FakeSystem:
 
 def fake_system(monkeypatch: pytest.MonkeyPatch, running: dict[int, str | None]) -> FakeSystem:
     system = FakeSystem(running)
-    monkeypatch.setattr(processes, "process_identity", system.identity)
-    monkeypatch.setattr(processes, "kill_process_tree", system.kill)
-    monkeypatch.setattr(processes, "KILL_WAIT_SECONDS", 0.05)
+    monkeypatch.setattr(pids_file, "process_identity", system.identity)
+    monkeypatch.setattr(pids_file, "kill_process_tree", system.kill)
+    monkeypatch.setattr(pids_file, "KILL_WAIT_SECONDS", 0.05)
     return system
 
 

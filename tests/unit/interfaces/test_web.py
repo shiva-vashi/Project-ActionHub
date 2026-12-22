@@ -29,6 +29,7 @@ from project_action_hub.interfaces import web
 from project_action_hub.interfaces.web.repo_routes import OTHER, by_category
 from project_action_hub.interfaces.web.run_info import run_title
 from project_action_hub.interfaces.web.run_routes import RECENT
+from project_action_hub.tasks.app import internals
 
 SAME_SITE = {"Origin": "http://testserver"}
 
@@ -485,7 +486,11 @@ def test_runs_list_names_the_repository_task(tmp_path: Path) -> None:
     assert (run_title(repo_run), run_title(other)) == ("Tool-Repo · make", "greet")
 
 
-@pytest.mark.parametrize(("path", "kind"), [("/static/app.css", "text/css"), ("/static/app.js", "javascript")])
+@pytest.mark.parametrize(
+    ("path", "kind"),
+    [("/static/app.css", "text/css")]
+    + [(f"/static/{name}.js", "javascript") for name in ("theme", "reload", "schedule_form", "run_page")],
+)
 def test_static_files_are_served(tmp_path: Path, path: str, kind: str) -> None:
     # Act
     response = client(tmp_path)[0].get(path)
@@ -698,9 +703,9 @@ def test_progress_polling_reaches_the_end_of_a_dead_run(tmp_path: Path) -> None:
     # Arrange
     http, app = repo_client(tmp_path)
     run_id = repo_run(app)
-    app.engine.store.claim(run_id, worker_id="w-dead", host="h")
-    app.engine.store.set_pid(run_id, 4242)
-    app.engine.store.step_started(run_id, 1, "run")
+    internals(app).engine.store.claim(run_id, worker_id="w-dead", host="h")
+    internals(app).engine.store.set_pid(run_id, 4242)
+    internals(app).engine.store.step_started(run_id, 1, "run")
 
     # Act: the worker is alive, then gone
     with running_worker(app, "w-dead"):
@@ -1023,9 +1028,9 @@ def test_runs_page_filters_by_repository_and_status(tmp_path: Path) -> None:
     def run(repo: str, status: RunStatus) -> str:
         run_id = tasks.queue_repo_task(app, repo, "hello", ctx=LogContext.start()).run_id
         if status is not RunStatus.QUEUED:
-            app.engine.store.claim(run_id, worker_id="w-live", host="h")
+            internals(app).engine.store.claim(run_id, worker_id="w-live", host="h")
         if status not in (RunStatus.QUEUED, RunStatus.RUNNING):
-            app.engine.store.finish(run_id, status)
+            internals(app).engine.store.finish(run_id, status)
         return run_id
 
     ours = {status: run("Tool-Repo", status) for status in RunStatus}

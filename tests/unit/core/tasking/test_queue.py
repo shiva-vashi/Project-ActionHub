@@ -4,10 +4,11 @@ from pathlib import Path
 
 import pytest
 
+from helpers.clock import FakeClock
 from helpers.engine import claim, make_engine
 from project_action_hub.core.exceptions import InvalidRequestError, UnknownTaskError
 from project_action_hub.core.logging import LogContext
-from project_action_hub.core.tasking import NoParams, RunStatus, TaskQueue, TaskRegistry
+from project_action_hub.core.tasking import NoParams, RunStatus, RunSubmitter, TaskQueue, TaskRegistry
 
 CTX = LogContext.start("trk-q")
 
@@ -114,16 +115,17 @@ def test_submit_dry_run_only_for_tasks_that_support_it(tmp_path: Path) -> None:
         tasks.submit("fail", ctx=CTX, dry_run=True)
 
 
-def test_internal_task_is_not_listed_and_is_queued_only_through_its_own_call(tmp_path: Path) -> None:
+def test_internal_task_is_not_listed_and_is_refused_by_the_queue(tmp_path: Path) -> None:
     # Arrange
     registry = TaskRegistry()
     registry.task("public", help="listed")(lambda _ctx, _params: None)
     registry.task("hidden", help="queue it with its own call", internal=True)(lambda _ctx, _params: None)
-    tasks = TaskQueue(make_engine(tmp_path, registry=registry))
+    engine = make_engine(tmp_path, registry=registry)
+    tasks = TaskQueue(engine)
 
     # Act
     listed = [spec.name for spec in tasks.tasks()]
-    queued = tasks.submit("hidden", ctx=CTX, allow_internal=True)
+    queued = RunSubmitter(engine).submit("hidden", ctx=CTX)
 
     # Assert
     assert listed == ["public"]
@@ -151,10 +153,11 @@ def test_submit_each_queues_one_run_per_scope_after_checking_all(tmp_path: Path)
 
 def test_cancel_and_set_priority_go_through_the_store(tmp_path: Path) -> None:
     # Arrange
-    tasks = queue(tmp_path)
+    engine = make_engine(tmp_path)
+    tasks = TaskQueue(engine)
     first = tasks.submit("echo", {"text": "a"}, ctx=CTX)
     second = tasks.submit("echo", {"text": "b"}, ctx=CTX)
-    running = claim(tasks.engine, tasks.submit("echo", {"text": "c"}, ctx=CTX))
+    running = claim(engine, tasks.submit("echo", {"text": "c"}, ctx=CTX))
 
     # Act
     tasks.set_priority(second.run_id, 3, ctx=CTX)
@@ -168,3 +171,14 @@ def test_cancel_and_set_priority_go_through_the_store(tmp_path: Path) -> None:
     assert [run.run_id for run in tasks.running()] == [running.run_id]
     assert tasks.steps(first.run_id) == []
     assert len(tasks.history(statuses=[RunStatus.QUEUED])) == 1
+
+
+def test_submit_run_id_holds_the_time_of_the_clock(tmp_path: Path) -> None:
+    # Arrange
+    clock = FakeClock()
+
+    # Act
+    run = TaskQueue(make_engine(tmp_path, clock=clock)).submit("echo", {"text": "x"}, ctx=CTX)
+
+    # Assert
+    assert run.run_id.startswith(f"run-{clock.now():%Y%m%d-%H%M%S}-")

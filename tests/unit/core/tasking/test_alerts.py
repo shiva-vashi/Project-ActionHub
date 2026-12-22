@@ -11,6 +11,7 @@ from helpers.clock import FakeClock
 from helpers.config import write_config_dir
 from helpers.engine import build_registry, claim, submit
 from project_action_hub.core.config import load_config
+from project_action_hub.core.exceptions import StorageError
 from project_action_hub.core.logging import LogContext
 from project_action_hub.core.tasking import AlertOutbox, Engine, RunStatus, execute_run, open_engine, reconcile_orphans
 from project_action_hub.core.tasking.alerts import CLAIM_SECONDS, KEEP_SECONDS, MAX_TRIES, RETRY_SECONDS
@@ -129,7 +130,7 @@ def test_finish_alert_that_cannot_be_queued_records_neither(tmp_path: Path) -> N
         conn.execute("DROP TABLE run_alerts")
 
     # Act
-    with pytest.raises(sqlite3.OperationalError):
+    with pytest.raises(StorageError, match="run_alerts"):
         engine.store.finish(run.run_id, RunStatus.FAILED)
 
     # Assert

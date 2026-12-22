@@ -11,6 +11,7 @@ from helpers.engine import claim, make_engine, submit
 from project_action_hub.core.db import CORE_MIGRATIONS, MigrationSource, apply_migrations, connect
 from project_action_hub.core.exceptions import InvalidRunStateError, RunNotFoundError
 from project_action_hub.core.tasking import Engine, RunStatus, StepStatus
+from project_action_hub.core.tasking.schema import Schema
 from project_action_hub.core.tasking.store import RunStore
 
 
@@ -198,7 +199,7 @@ def test_claim_two_workers_racing_for_one_lock_key_only_one_wins(tmp_path: Path)
             engine.store.finish(run_id, RunStatus.SUCCEEDED)
 
 
-def test_initialize_upgrades_a_database_whose_queued_run_has_no_lock_key(tmp_path: Path) -> None:
+def test_upgrade_upgrades_a_database_whose_queued_run_has_no_lock_key(tmp_path: Path) -> None:
     # Arrange: a database from before lock keys, with one queued run
     first = tmp_path / "old" / "0001_task_runs.sql"
     first.parent.mkdir()
@@ -213,7 +214,7 @@ def test_initialize_upgrades_a_database_whose_queued_run_has_no_lock_key(tmp_pat
     store = RunStore(tmp_path / "app.db", clock)
 
     # Act
-    applied = store.initialize(tmp_path / "migrate.lock")
+    applied = Schema(tmp_path / "app.db", clock).upgrade(tmp_path / "migrate.lock")
     claimed = store.claim("run-old", worker_id="w1", host="h")
 
     # Assert

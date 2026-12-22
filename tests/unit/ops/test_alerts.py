@@ -397,7 +397,7 @@ def test_tick_database_failures_are_logged_not_raised(tmp_path: Path, caplog: py
 
     # Assert
     assert "Couldn't check for alerts to send" in caplog.text
-    assert "Sending alerts stopped (OperationalError)" in caplog.text
+    assert "Sending alerts stopped (StorageUnavailableError)" in caplog.text
 
 
 def test_send_due_logs_never_hold_a_webhook_url(tmp_path: Path) -> None:

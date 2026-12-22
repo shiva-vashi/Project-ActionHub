@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from project_action_hub.core.processes import record_pid, recorded_pids
+from project_action_hub.core.pids_file import record_pid, recorded_pids
 from project_action_hub.services.commands import Command, ProcessRunner, ProgramNotFoundError, find_program
 
 

@@ -8,6 +8,7 @@ import pytest
 from helpers.clock import FakeClock
 from project_action_hub.core.clock import to_iso
 from project_action_hub.core.db import SqliteStore
+from project_action_hub.core.exceptions import StorageError, StorageUnavailableError
 
 
 class Notes(SqliteStore):
@@ -23,6 +24,10 @@ class Notes(SqliteStore):
         with self._connect() as conn:
             seen.append(conn)
             raise RuntimeError("stop")
+
+    def add_nothing(self) -> None:
+        with self._connect() as conn:
+            conn.execute("INSERT INTO notes VALUES (NULL)")
 
     def times(self) -> list[str]:
         with self._connect() as conn:
@@ -64,3 +69,25 @@ def test_connect_exception_closes_the_connection_and_is_raised(tmp_path: Path) -
 
     # Assert
     assert_closed(seen[0])
+
+
+def test_connect_missing_table_raises_storage_unavailable(tmp_path: Path) -> None:
+    # Act
+    with pytest.raises(StorageUnavailableError, match="no such table") as caught:
+        Notes(tmp_path / "app.db", FakeClock()).times()
+
+    # Assert: the driver's error is kept as the cause
+    assert isinstance(caught.value.__cause__, sqlite3.OperationalError)
+
+
+def test_connect_broken_constraint_raises_storage_error_that_no_retry_helps(tmp_path: Path) -> None:
+    # Arrange
+    store = Notes(tmp_path / "app.db", FakeClock())
+    store.add()
+
+    # Act
+    with pytest.raises(StorageError) as caught:
+        store.add_nothing()
+
+    # Assert
+    assert not isinstance(caught.value, StorageUnavailableError)

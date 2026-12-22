@@ -1,7 +1,6 @@
 """Tests for the schedules through tasks, as every interface and the worker use them, on a clock moved by hand."""
 
 import json
-import sqlite3
 import threading
 import time
 from contextlib import closing
@@ -21,12 +20,14 @@ from project_action_hub.core.exceptions import (
     InvalidRequestError,
     RepoNotFoundError,
     ScheduleNotFoundError,
+    StorageUnavailableError,
     UnknownTaskError,
 )
 from project_action_hub.core.logging import LogContext
 from project_action_hub.core.tasking import RunRecord, RunStatus
 from project_action_hub.ops.schedules import CATCH_UP, ScheduleQueuer
 from project_action_hub.tasks import SkipKind, Timing
+from project_action_hub.tasks.app import internals
 from project_action_hub.tasks.scheduling import build_schedule_queuer
 
 CTX = LogContext.start("trk-schedules")
@@ -72,8 +73,8 @@ def next_run(app: tasks.App, schedule_id: int) -> datetime | None:
 
 
 def finish(app: tasks.App, run: RunRecord) -> None:
-    claim(app.engine, run)
-    app.engine.store.finish(run.run_id, RunStatus.SUCCEEDED, exit_code=0)
+    claim(internals(app).engine, run)
+    internals(app).engine.store.finish(run.run_id, RunStatus.SUCCEEDED, exit_code=0)
 
 
 def change_manifest(tmp_path: Path, **make_fields: object) -> None:
@@ -217,12 +218,12 @@ def test_failure_while_queueing_neither_loses_nor_doubles_the_run(
     def failing(*args: Any) -> None:
         if where == "after the claim":
             claim_due(*args)
-        raise sqlite3.OperationalError("disk I/O error")
-
-    monkeypatch.setattr(worker.store, "claim", failing)
+        raise StorageUnavailableError("disk I/O error")
 
     # Act
-    worker.queue_due()
+    with monkeypatch.context() as patch:
+        patch.setattr(worker.store, "claim", failing)
+        worker.queue_due()
     after_failure = app.queue.queued(), next_run(app, schedule_id)
     queuer(app).queue_due()
 
@@ -241,7 +242,7 @@ def test_previous_run_unfinished_skips_and_records_it(app: tasks.App, clock: Fak
     schedule_id = add(app)
     [first] = queue_at(app, clock, DUE)
     if status is RunStatus.RUNNING:
-        claim(app.engine, first)
+        claim(internals(app).engine, first)
 
     # Act
     queue_at(app, clock, DUE + timedelta(days=1, seconds=1))
@@ -600,7 +601,7 @@ def test_schedule_outlives_its_deleted_run(app: tasks.App, clock: FakeClock) -> 
     clock.advance(31 * 86400)
 
     # Act
-    removed = app.engine.store.prune(older_than_days=30)
+    removed = internals(app).engine.store.prune(older_than_days=30)
 
     # Assert
     schedule = tasks.get_schedule(app, schedule_id).schedule
@@ -642,7 +643,7 @@ def test_tick_never_raises(app: tasks.App, clock: FakeClock, monkeypatch: pytest
     worker = queuer(app)
 
     def locked() -> bool:
-        raise sqlite3.OperationalError("database is locked")
+        raise StorageUnavailableError("database is locked")
 
     def broken() -> list[Any]:
         raise RuntimeError("bug")
@@ -662,7 +663,7 @@ def test_tick_never_raises(app: tasks.App, clock: FakeClock, monkeypatch: pytest
 
 def test_existing_database_gets_the_table_and_no_schedules(app: tasks.App, tmp_path: Path) -> None:
     # Arrange: a database from before schedules
-    path = app.engine.store.path
+    path = internals(app).engine.store.path
     with closing(connect(path)) as conn:
         conn.execute("DROP TABLE schedules")
         conn.execute("DELETE FROM schema_migrations WHERE source = 'schedules'")

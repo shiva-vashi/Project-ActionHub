@@ -9,6 +9,7 @@ The caller gives `local`, which turns a moment into local time (Clock.local). Al
 nothing here needs time zone data.
 """
 
+from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterator
 from datetime import UTC, date, datetime, time, timedelta
 from enum import StrEnum
@@ -42,17 +43,88 @@ class Day(StrEnum):
 
 WEEK = tuple(Day)
 
-# Every kind of schedule → the fields of Timing it needs. It takes no other.
-FIELDS: dict[str, tuple[str, ...]] = {
-    Every.HOURLY: ("minute",),
-    Every.DAILY: ("at",),
-    Every.WEEKLY: ("at", "days"),
-}
+
+class Kind(ABC):
+    """How one kind of schedule works. A new kind is an Every, a subclass here and its entry in KINDS; the console, the
+    API and the web UI then offer it."""
+
+    fields: tuple[str, ...]  # the fields of Timing it needs; it takes no other
+    label: str  # in a form's list of kinds
+    longest_gap: timedelta  # at least the longest time between two due times, a clock change included
+
+    @abstractmethod
+    def describe(self, timing: Timing) -> str:
+        """The times in words."""
+
+    @abstractmethod
+    def due(self, timing: Timing, moment: datetime, local: ToLocal) -> Iterator[datetime]:
+        """Due times in order, in UTC, starting at or before the first one after `moment`."""
+
+
+class Hourly(Kind):
+    fields = ("minute",)
+    label = "Every hour"
+    longest_gap = timedelta(hours=3)
+
+    def describe(self, timing: Timing) -> str:
+        return f"hourly at minute {timing.minute:02d}"
+
+    def due(self, timing: Timing, moment: datetime, local: ToLocal) -> Iterator[datetime]:
+        assert timing.minute is not None  # noqa: S101 - Timing checked it
+        current = moment.replace(second=0, microsecond=0)
+        while True:
+            # Twice, for zones whose clocks change by half an hour: the first step may land after such a change.
+            for _ in range(2):
+                current += timedelta(minutes=(timing.minute - local(current).minute) % HOUR_MINUTES)
+            yield current
+            current += timedelta(minutes=1)
+
+
+class Daily(Kind):
+    fields: tuple[str, ...] = ("at",)
+    label = "Every day"
+    longest_gap = timedelta(days=15, hours=3)  # ample for a week too
+
+    def describe(self, timing: Timing) -> str:
+        return f"daily at {timing.at}"
+
+    def on(self, timing: Timing, day: date) -> bool:  # noqa: ARG002 - what a subclass chooses the days by
+        """Whether it's due on `day`."""
+        return True
+
+    def due(self, timing: Timing, moment: datetime, local: ToLocal) -> Iterator[datetime]:
+        assert timing.at is not None  # noqa: S101 - Timing checked it
+        at = time.fromisoformat(timing.at)
+        day = local(moment).date() - timedelta(days=1)  # a time moved by a clock change can end up on the next date
+        while True:
+            if self.on(timing, day):
+                yield moment_of(day, at, local)
+            day += timedelta(days=1)
+
+
+class Weekly(Daily):
+    fields = ("at", "days")
+    label = "On chosen days of the week"
+
+    def describe(self, timing: Timing) -> str:
+        return f"weekly on {', '.join(day.capitalize() for day in timing.days)} at {timing.at}"
+
+    def on(self, timing: Timing, day: date) -> bool:
+        return WEEK[day.weekday()] in timing.days
+
+
+KINDS: dict[str, Kind] = {Every.HOURLY: Hourly(), Every.DAILY: Daily(), Every.WEEKLY: Weekly()}
 
 
 def timing_fields(every: str) -> tuple[str, ...]:
     """The fields of Timing that belong to `every`; none for a value that isn't an Every."""
-    return FIELDS.get(every, ())
+    kind = KINDS.get(every)
+    return kind.fields if kind else ()
+
+
+def timing_label(every: Every) -> str:
+    """How a form names `every`."""
+    return KINDS[every].label
 
 
 class Timing(BaseModel):
@@ -75,7 +147,8 @@ class Timing(BaseModel):
     @model_validator(mode="after")
     def _fits(self) -> Self:
         wanted = timing_fields(self.every)
-        given = {"minute": self.minute is not None, "at": self.at is not None, "days": bool(self.days)}
+        values = {name: getattr(self, name) for name in type(self).model_fields if name != "every"}
+        given = {name: value not in (None, ()) for name, value in values.items()}
         for name, there in given.items():
             if there != (name in wanted):
                 raise ValueError(f"{self.every} {'needs' if name in wanted else 'takes no'} {name}")
@@ -83,44 +156,19 @@ class Timing(BaseModel):
 
     def describe(self) -> str:
         """In words: `hourly at minute 05`, `daily at 06:30`, `weekly on Mon, Thu at 06:30`."""
-        if self.every is Every.HOURLY:
-            return f"hourly at minute {self.minute:02d}"
-        if self.every is Every.DAILY:
-            return f"daily at {self.at}"
-        return f"weekly on {', '.join(day.capitalize() for day in self.days)} at {self.at}"
+        return KINDS[self.every].describe(self)
 
     def next_after(self, moment: datetime, local: ToLocal) -> datetime:
         """The first due time later than `moment`, in UTC."""
         moment = moment.astimezone(UTC)
-        due = self._hourly(moment, local) if self.every is Every.HOURLY else self._on_days(moment, local)
-        return next(time for time in due if time > moment)
+        return next(due for due in KINDS[self.every].due(self, moment, local) if due > moment)
 
     def latest_at(self, moment: datetime, local: ToLocal) -> datetime:
         """The last due time that isn't later than `moment`, in UTC."""
-        # Two weeks back: a weekly time can be up to a week and a clock change ago.
-        latest = self.next_after(moment - timedelta(days=0 if self.every is Every.HOURLY else 15, hours=3), local)
+        latest = self.next_after(moment - KINDS[self.every].longest_gap, local)
         while (following := self.next_after(latest, local)) <= moment:
             latest = following
         return latest
-
-    def _hourly(self, moment: datetime, local: ToLocal) -> Iterator[datetime]:
-        assert self.minute is not None  # noqa: S101 - _fits checked it
-        current = moment.replace(second=0, microsecond=0)
-        while True:
-            # Twice, for zones whose clocks change by half an hour: the first step may land after such a change.
-            for _ in range(2):
-                current += timedelta(minutes=(self.minute - local(current).minute) % HOUR_MINUTES)
-            yield current
-            current += timedelta(minutes=1)
-
-    def _on_days(self, moment: datetime, local: ToLocal) -> Iterator[datetime]:
-        assert self.at is not None  # noqa: S101 - _fits checked it
-        at = time.fromisoformat(self.at)
-        day = local(moment).date() - timedelta(days=1)  # a time moved by a clock change can end up on the next date
-        while True:
-            if self.every is Every.DAILY or WEEK[day.weekday()] in self.days:
-                yield moment_of(day, at, local)
-            day += timedelta(days=1)
 
 
 def moment_of(day: date, at: time, local: ToLocal) -> datetime:

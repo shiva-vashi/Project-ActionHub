@@ -17,9 +17,11 @@ from helpers.app import make_app
 from helpers.repos import onboard_tool_repo, repo_entry, tool_manifest, write_contract_dir, write_repo, write_tool_repo
 from project_action_hub import tasks
 from project_action_hub.core.logging import LogContext
-from project_action_hub.core.processes import kill_recorded, process_identity, recorded_pids
+from project_action_hub.core.pids_file import kill_recorded, recorded_pids
+from project_action_hub.core.processes import process_identity
 from project_action_hub.core.tasking import Dispatcher, RunStatus, SubprocessLauncher
 from project_action_hub.core.tasking.locks import is_locked
+from project_action_hub.tasks.app import internals
 
 pytestmark = pytest.mark.integration
 
@@ -41,7 +43,7 @@ time.sleep(60)
 
 def worker_for(app: tasks.App) -> Dispatcher:
     launcher = SubprocessLauncher(tasks.child_command(), env=tasks.child_environment(app.config))
-    worker = Dispatcher(engine=app.engine, launcher=launcher, log=CTX)
+    worker = Dispatcher(engine=internals(app).engine, launcher=launcher, log=CTX)
     worker.start()
     return worker
 
@@ -257,8 +259,8 @@ def test_a_command_that_outlived_its_worker_and_run_process_is_killed_before_the
     app = make_app(tmp_path, poll_seconds=0.05)
     run = tasks.queue_repo_task(app, "Tool-Repo", "make", {"count": 1, "sleep": 60}, ctx=CTX)
     after = tasks.queue_repo_task(app, "Tool-Repo", "make", {"count": 1}, ctx=CTX)
-    app.engine.store.claim(run.run_id, worker_id="w-dead", host="h")
-    pids_file = app.engine.locks.run_pids_path(run.run_id)
+    internals(app).engine.store.claim(run.run_id, worker_id="w-dead", host="h")
+    pids_file = internals(app).engine.locks.run_pids_path(run.run_id)
     launcher = SubprocessLauncher(tasks.child_command(), env=tasks.child_environment(app.config))
     process = launcher.launch(app.queue.get(run.run_id))
     try:
@@ -269,7 +271,9 @@ def test_a_command_that_outlived_its_worker_and_run_process_is_killed_before_the
         tasks.record_dead_runs(app, CTX)
         while_its_process_lives = app.queue.get(run.run_id).status
         os.kill(run_pid, getattr(signal, "SIGKILL", signal.SIGTERM))
-        until(lambda: process.poll() is not None and not is_locked(app.engine.locks.run_lock_path(run.run_id)))
+        until(
+            lambda: process.poll() is not None and not is_locked(internals(app).engine.locks.run_lock_path(run.run_id))
+        )
         outlived = process_identity(command) is not None
 
         # Act: what the web UI does when a page is read
@@ -282,7 +286,7 @@ def test_a_command_that_outlived_its_worker_and_run_process_is_killed_before_the
             process_identity(command)
         assert app.queue.get(run.run_id).error_code == "abandoned"
         assert not pids_file.exists()
-        assert app.engine.store.claim(after.run_id, worker_id="w-new", host="h") is not None
+        assert internals(app).engine.store.claim(after.run_id, worker_id="w-new", host="h") is not None
     finally:
-        process.terminate()
+        process.kill()
         kill_recorded(pids_file)

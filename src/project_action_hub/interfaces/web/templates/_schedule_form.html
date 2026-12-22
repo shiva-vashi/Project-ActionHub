@@ -1,4 +1,4 @@
-{# When a schedule runs and with which inputs. Every time field shows without JavaScript; app.js hides those that don't
+{# When a schedule runs and with which inputs. Every time field shows without JavaScript; schedule_form.js hides those that don't
    belong to the chosen [name=every], and the server reads only the ones that do. #}
 <form class="panel" method="post" action="{{ action }}">
   <h2>When it runs</h2>
@@ -6,7 +6,7 @@
   <div class="field">
     <label for="every">How often</label>
     <select id="every" name="every" data-every>
-      {% for value, text in (("hourly", "Every hour"), ("daily", "Every day"), ("weekly", "On chosen days of the week")) %}
+      {% for value, text in kinds %}
       <option value="{{ value }}" {% if form.every == value %}selected{% endif %}>{{ text }}</option>
       {% endfor %}
     </select>

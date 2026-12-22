@@ -4,7 +4,6 @@ from collections.abc import Collection, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from project_action_hub.bootstrap import build_repo_run_store
 from project_action_hub.core.exceptions import InvalidRequestError, OutputNotFoundError
 from project_action_hub.core.logging import LogContext
 from project_action_hub.core.tasking import AlongWith, RunRecord, RunStatus
@@ -12,13 +11,14 @@ from project_action_hub.ops.repo_tasks import (
     REPO_TASK,
     OutputStream,
     RepoRunProgress,
+    RepoTaskParams,
     is_repo_task,
     output_tail,
     output_text,
 )
 from project_action_hub.services.files import TextTail
 from project_action_hub.services.repos import RepoTask
-from project_action_hub.tasks.app import App
+from project_action_hub.tasks.app import App, internals
 
 OUTPUT_TAIL_LINES, OUTPUT_TAIL_BYTES = 200, 64 * 1024  # how much of an output file repo_output_tail() reads
 
@@ -42,8 +42,8 @@ def queue_repo_task(  # noqa: PLR0913 - one keyword per request option
     `along_with` changes other tables in the transaction that stores the run."""
     values = dict(inputs or {})
     spec = check_repo_task(app, repo, task, values, dry_run=dry_run)
-    params = {"repo": repo, "task": task, "inputs": values}
-    return app.queue.submit(
+    params = RepoTaskParams(repo=repo, task=task, inputs=values).model_dump()
+    return internals(app).submitter.submit(
         REPO_TASK,
         params,
         ctx=ctx,
@@ -52,7 +52,6 @@ def queue_repo_task(  # noqa: PLR0913 - one keyword per request option
         source=source,
         lock_key=f"repo:{repo}" if spec.exclusive else "",
         max_attempts=max(app.config.settings.tasks.max_attempts, spec.retry.max_attempts or 0),
-        allow_internal=True,
         along_with=along_with,
     )
 
@@ -73,7 +72,7 @@ def check_repo_task(app: App, repo: str, task: str, values: Mapping[str, Any], *
 
 def repo_progress(app: App, run_id: str, *, log_limit: int | None = None) -> RepoRunProgress | None:
     """How far a repository task run got, or None for any other run, or one that hasn't started."""
-    return build_repo_run_store(app.config, clock=app.engine.clock).get(run_id, log_limit=log_limit)
+    return internals(app).repo_runs.get(run_id, log_limit=log_limit)
 
 
 def repo_runs(
@@ -81,17 +80,17 @@ def repo_runs(
 ) -> list[RunRecord]:
     """The latest runs of the repository `repo`, or of its task `task`, newest first: queued and running ones too,
     unless `statuses` names the ones wanted. The repository needn't be onboarded any more."""
-    return build_repo_run_store(app.config, clock=app.engine.clock).runs(repo, task, statuses=statuses, limit=limit)
+    return internals(app).repo_runs.runs(repo, task, statuses=statuses, limit=limit)
 
 
 def last_repo_runs(app: App, repos: Sequence[str]) -> dict[str, RunRecord]:
     """Repository → its latest run, whatever its status. One without runs is left out."""
-    return build_repo_run_store(app.config, clock=app.engine.clock).last_by_repo(repos)
+    return internals(app).repo_runs.last_by_repo(repos)
 
 
 def last_task_runs(app: App, repo: str, repo_tasks: Sequence[str]) -> dict[str, RunRecord]:
     """Task → its latest run, whatever its status, for the given tasks of `repo`. One without runs is left out."""
-    return build_repo_run_store(app.config, clock=app.engine.clock).last_by_task(repo, repo_tasks)
+    return internals(app).repo_runs.last_by_task(repo, repo_tasks)
 
 
 def repo_output_tail(

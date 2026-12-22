@@ -179,14 +179,19 @@ class LockFolder:
         return SlotLocks(self.root / "slots", self.slot_count)
 
     def run_lock_path(self, run_id: str) -> Path:
-        return self.root / "runs" / f"{run_id}.lock"
+        return self.runs / f"{run_id}.lock"
 
     def run_pids_path(self, run_id: str) -> Path:
-        """The run's pids file: the programs its process is running (see core.processes)."""
-        return self.root / "runs" / f"{run_id}.pids"
+        """The run's pids file: the programs its process is running (see core.pids_file)."""
+        return self.runs / f"{run_id}.pids"
 
     def worker_lock_path(self, worker_id: str) -> Path:
         return self.workers / f"{worker_id}.lock"
+
+    @property
+    def runs(self) -> Path:
+        """The folder of every run's lock and pids file."""
+        return self.root / "runs"
 
     @property
     def workers(self) -> Path:

@@ -5,20 +5,17 @@ processes changing the same run can't both win.
 """
 
 import json
-import sqlite3
 from collections.abc import Callable, Collection, Sequence
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
 from project_action_hub.core.clock import Clock, to_iso
-from project_action_hub.core.db import CORE_MIGRATIONS, MigrationSource, SqliteStore, apply_migrations, transaction
+from project_action_hub.core.db import OpenTransaction, SqliteStore, transaction
 from project_action_hub.core.exceptions import InvalidRunStateError, RunNotFoundError
-from project_action_hub.core.tasking.alerts import AlertRules
-from project_action_hub.core.tasking.locks import FileLock
 from project_action_hub.core.tasking.models import RunRecord, RunStatus, StepRecord, StepStatus
+from project_action_hub.core.tasking.rows import NEWEST_FIRST, run_record, step_record
 
-MIGRATE_LOCK_TIMEOUT = 30.0
 READY = "status = 'queued' AND (not_before IS NULL OR not_before <= ?)"
 # No running run holds this run's lock key.
 LOCK_FREE = (
@@ -27,20 +24,18 @@ LOCK_FREE = (
 )
 DISPATCH_ORDER = "priority DESC, created_at, rowid"
 
-# Other changes to store with a new run, given the connection and the run's ID: all or nothing, so an exception stores
+# Other changes to store with a new run, given its transaction and the run's ID: all or nothing, so an exception stores
 # neither them nor the run.
-type AlongWith = Callable[[sqlite3.Connection, str], None]
+type AlongWith = Callable[[OpenTransaction, str], None]
+# What else to store when a run ends for good, given its transaction, the run's ID, its end and the time: also all or
+# nothing.
+type OnFinish = Callable[[OpenTransaction, str, RunStatus, str], None]
 
 
 class RunStore(SqliteStore):
-    def __init__(self, path: Path, clock: Clock, alerts: AlertRules | None = None) -> None:
+    def __init__(self, path: Path, clock: Clock, on_finish: Sequence[OnFinish] = ()) -> None:
         super().__init__(path, clock)
-        self.alerts = alerts or AlertRules()
-
-    def initialize(self, migrate_lock: Path, sources: Sequence[MigrationSource] = (CORE_MIGRATIONS,)) -> list[str]:
-        """Create or upgrade the schema, under the migration lock."""
-        with FileLock(migrate_lock).hold(MIGRATE_LOCK_TIMEOUT), self._connect() as conn:
-            return apply_migrations(conn, sources, self.clock)
+        self.on_finish = tuple(on_finish)
 
     # Queueing
 
@@ -62,7 +57,7 @@ class RunStore(SqliteStore):
     ) -> RunRecord:
         with self._connect() as conn, transaction(conn, immediate=True):
             if along_with is not None:
-                along_with(conn, run_id)
+                along_with(OpenTransaction(conn), run_id)
             conn.execute(
                 "INSERT INTO task_runs (run_id, task, params, scope, tracking_id, source, priority, status, exclusive,"
                 " lock_key, dry_run, max_attempts, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -89,7 +84,7 @@ class RunStore(SqliteStore):
             row = conn.execute("SELECT * FROM task_runs WHERE run_id = ?", (run_id,)).fetchone()
         if row is None:
             raise RunNotFoundError(f"No run {run_id!r}")
-        return RunRecord.from_row(row)
+        return run_record(row)
 
     def list_runs(
         self, *, statuses: Collection[RunStatus] = (), task: str | None = None, limit: int = 50
@@ -106,10 +101,10 @@ class RunStore(SqliteStore):
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         with self._connect() as conn:
             rows = conn.execute(
-                f"SELECT * FROM task_runs {where} ORDER BY created_at DESC, rowid DESC LIMIT ?",  # noqa: S608 - fixed clauses
+                f"SELECT * FROM task_runs {where} ORDER BY {NEWEST_FIRST} LIMIT ?",  # noqa: S608 - fixed clauses
                 (*args, limit),
             ).fetchall()
-        return [RunRecord.from_row(row) for row in rows]
+        return [run_record(row) for row in rows]
 
     def stored(self, run_ids: Collection[str]) -> set[str]:
         """Which of the run IDs have a record."""
@@ -127,12 +122,12 @@ class RunStore(SqliteStore):
             rows = conn.execute(
                 f"SELECT * FROM task_runs WHERE status = 'queued' ORDER BY {DISPATCH_ORDER}"  # noqa: S608 - constant
             ).fetchall()
-        return [RunRecord.from_row(row) for row in rows]
+        return [run_record(row) for row in rows]
 
     def running(self) -> list[RunRecord]:
         with self._connect() as conn:
             rows = conn.execute("SELECT * FROM task_runs WHERE status = 'running' ORDER BY started_at").fetchall()
-        return [RunRecord.from_row(row) for row in rows]
+        return [run_record(row) for row in rows]
 
     # Changing a queued run
 
@@ -177,7 +172,7 @@ class RunStore(SqliteStore):
                 f"SELECT * FROM task_runs WHERE {READY} AND {LOCK_FREE} ORDER BY {DISPATCH_ORDER} LIMIT 1",  # noqa: S608 - constants
                 (self._now(),),
             ).fetchone()
-        return RunRecord.from_row(row) if row else None
+        return run_record(row) if row else None
 
     def claim(self, run_id: str, *, worker_id: str, host: str) -> RunRecord | None:
         """Mark a queued run running for `worker_id`: the next attempt. None when another worker claimed it
@@ -189,7 +184,7 @@ class RunStore(SqliteStore):
                 f" AND {LOCK_FREE} RETURNING *",
                 (self._now(), worker_id, host, run_id),
             ).fetchall()
-        return RunRecord.from_row(rows[0]) if rows else None
+        return run_record(rows[0]) if rows else None
 
     def set_pid(self, run_id: str, pid: int) -> None:
         with self._connect() as conn:
@@ -231,7 +226,7 @@ class RunStore(SqliteStore):
         worker_id: str | None = None,
     ) -> bool:
         """Record a running run's end. False when it isn't running any more (someone else recorded it), or, given
-        `worker_id`, when another worker claimed it since. The same transaction queues the end's alerts."""
+        `worker_id`, when another worker claimed it since. `on_finish` is stored in the same transaction."""
         now = self._now()
         with self._connect() as conn, transaction(conn, immediate=True):
             recorded = bool(
@@ -252,7 +247,8 @@ class RunStore(SqliteStore):
                 ).rowcount
             )
             if recorded:
-                self.alerts.queue(conn, run_id, status, now)
+                for store_also in self.on_finish:
+                    store_also(OpenTransaction(conn), run_id, status, now)
         return recorded
 
     def requeue(self, run_id: str, *, delay_seconds: float, error_code: str, error_message: str) -> bool:
@@ -310,4 +306,4 @@ class RunStore(SqliteStore):
     def steps(self, run_id: str) -> list[StepRecord]:
         with self._connect() as conn:
             rows = conn.execute("SELECT * FROM task_steps WHERE run_id = ? ORDER BY seq", (run_id,)).fetchall()
-        return [StepRecord.from_row(row) for row in rows]
+        return [step_record(row) for row in rows]

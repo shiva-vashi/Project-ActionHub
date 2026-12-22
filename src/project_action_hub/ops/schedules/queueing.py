@@ -13,14 +13,14 @@ every due one and ends, so reading the repositories never holds up the loop. For
 One schedule's failure never stops another's, or the worker.
 """
 
-import sqlite3
-import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
+from project_action_hub.core.background import BackgroundWork
 from project_action_hub.core.clock import to_iso
-from project_action_hub.core.exceptions import AppError
+from project_action_hub.core.db import OpenTransaction
+from project_action_hub.core.exceptions import AppError, StorageError
 from project_action_hub.core.logging import LogContext
 from project_action_hub.core.tasking import AlongWith, RunRecord
 from project_action_hub.ops.schedules.store import DueTimeTakenError, Schedule, ScheduleStore, Skip, SkipKind
@@ -36,33 +36,29 @@ class ScheduleQueuer:
     queue: Callable[[Schedule, LogContext, AlongWith], RunRecord]  # an AppError when the schedule can't be queued
     log: LogContext
     _retry_at: datetime | None = None
-    _stopping: threading.Event = field(default_factory=threading.Event)
-    _thread: threading.Thread | None = None
+    _work: BackgroundWork = field(default_factory=lambda: BackgroundWork("schedules"))
 
     def tick(self) -> None:
         """Start queueing the due runs in the background, unless that's still going. Never waits or raises."""
-        if self._stopping.is_set() or (self._thread is not None and self._thread.is_alive()):
+        if not self._work.ready:
             return
         try:
             due = self.store.any_due()
-        except sqlite3.Error as exc:
+        except StorageError as exc:
             self.log.warning(f"Couldn't check for due schedules: {exc}", "schedule.check")
             return
         if due:
-            self._thread = threading.Thread(target=self._queue_in_background, name="schedules", daemon=True)
-            self._thread.start()
+            self._work.start(self._queue_in_background)
 
     def stop(self, wait_seconds: float) -> None:
         """Start no more, and give the schedule being dealt with up to `wait_seconds`. The rest stay due."""
-        self._stopping.set()
-        if self._thread is not None:
-            self._thread.join(wait_seconds)
+        self._work.stop(wait_seconds)
 
     def queue_due(self) -> None:
         """Deal with every schedule that's due, one after another."""
         fresh = False  # the repositories are read once per pass, and only when a run is to be queued
         for schedule in self.store.due():
-            if self._stopping.is_set():
+            if self._work.stopping:
                 return
             log = LogContext.start()  # a scheduled run is a request of its own, with its own tracking ID
             try:
@@ -74,7 +70,7 @@ class ScheduleQueuer:
                 self._queue(schedule, now, log)
             except DueTimeTakenError as exc:
                 log.debug(str(exc), "schedule.taken")
-            except sqlite3.Error as exc:
+            except StorageError as exc:
                 log.warning(f"Schedule {schedule.schedule_id}: {exc}; trying again", "schedule.queue")
 
     def _skip_late_or_busy(self, schedule: Schedule, now: datetime, log: LogContext) -> bool:
@@ -116,12 +112,12 @@ class ScheduleQueuer:
         clock, timing = self.store.clock, schedule.timing
         following = timing.next_after(now, clock.local)
 
-        def claim(conn: sqlite3.Connection, run_id: str) -> None:
-            self.store.claim(conn, run_id, schedule, following)
+        def claim(tx: OpenTransaction, run_id: str) -> None:
+            self.store.claim(tx, run_id, schedule, following)
 
         try:
             self.queue(schedule, log, claim)
-        except DueTimeTakenError, sqlite3.Error:
+        except DueTimeTakenError, StorageError:
             raise
         except Exception as exc:  # the request doesn't fit any more, or a bug it runs into: the others go on
             if not isinstance(exc, AppError):

@@ -1,11 +1,12 @@
 """Tests for LogEvent: the readable summary and the ECS document."""
 
 from project_action_hub.core.logging import Category, ErrorInfo, LogEvent, Outcome
-from project_action_hub.core.logging.events import METADATA_SLOTS, compact, slot_value, truncate
+from project_action_hub.core.logging.ecs import compact, ecs_document
+from project_action_hub.core.logging.events import METADATA_SLOTS, slot_value, truncate
 
 
 def ecs(event: LogEvent) -> dict[str, object]:
-    return event.to_ecs(service_name="svc", service_version="1.2.3")
+    return ecs_document(event, service_name="svc", service_version="1.2.3")
 
 
 def test_summary_includes_message_duration_metadata_and_error() -> None:
@@ -24,7 +25,7 @@ def test_summary_without_message_uses_operation_and_outcome() -> None:
     assert LogEvent(Category.STEP, "step.download", outcome=Outcome.FAILURE).summary() == "step.download failure"
 
 
-def test_to_ecs_maps_ids_timing_and_error_to_ecs_fields() -> None:
+def test_ecs_document_maps_ids_timing_and_error_to_ecs_fields() -> None:
     # Arrange
     event = LogEvent(
         Category.STEP,
@@ -67,7 +68,7 @@ def test_to_ecs_maps_ids_timing_and_error_to_ecs_fields() -> None:
     assert doc["error"] == {"type": "TimeoutError", "code": "timeout", "message": "slow"}
 
 
-def test_to_ecs_writes_levels_the_shared_schema_knows() -> None:
+def test_ecs_document_writes_levels_the_shared_schema_knows() -> None:
     # Arrange
     levels = ["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
 
@@ -78,7 +79,7 @@ def test_to_ecs_writes_levels_the_shared_schema_knows() -> None:
     assert written == [{"level": name} for name in ("debug", "info", "warning", "error", "error")]
 
 
-def test_to_ecs_metadata_goes_into_numbered_slots_and_counts_dropped() -> None:
+def test_ecs_document_metadata_goes_into_numbered_slots_and_counts_dropped() -> None:
     # Arrange
     metadata = {f"key{i}": i for i in range(METADATA_SLOTS + 2)}
     event = LogEvent(Category.LOG, "x", metadata=metadata)

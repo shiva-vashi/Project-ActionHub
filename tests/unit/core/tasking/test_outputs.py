@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from helpers.clock import FakeClock
 from project_action_hub.core.logging import is_run_id, new_run_id
 from project_action_hub.core.tasking.outputs import remove_old_outputs
 
@@ -49,7 +50,7 @@ def link_folder(link: Path, target: Path, kind: str) -> None:
 
 
 def test_is_run_id_is_exact() -> None:
-    assert is_run_id(new_run_id())
+    assert is_run_id(new_run_id(FakeClock().now()))
     assert not any(is_run_id(text) for text in ("", f"{RUN}\n", f" {RUN}", f"{RUN}/x"))
 
 

@@ -92,8 +92,8 @@ class Pages:
         )
 
     def schedule_times(self) -> dict[str, Any]:
-        """What the schedules' pages need to show times: now, as local time and as stored, the days, and which kinds of
-        schedule each time field is shown for."""
+        """What the schedules' pages need to show times: now, as local time and as stored, the days, the kinds
+        of schedule, and which of them each time field is shown for."""
         now = tasks.current_time(self.app)
         shown_for = {
             name: " ".join(every for every in tasks.Every if name in tasks.timing_fields(every))
@@ -104,6 +104,7 @@ class Pages:
             "now_iso": to_iso(now),
             "days": [day.value for day in tasks.Day],
             "shown_for": shown_for,
+            "kinds": [(every.value, tasks.timing_label(every)) for every in tasks.Every],
         }
 
     def new_schedule(  # noqa: PLR0913 - everything the form shows
@@ -171,7 +172,7 @@ class Pages:
         if run is None or run_repo(run) != (repo.name, task.name):
             note = f"The run to repeat isn't a run of {repo.name} {task.name}, so the form is empty."
             return self.task_form(request, repo, task, notes=[note])
-        filled = prefill(fields_for(task.inputs), run.params.get("inputs", {}))
+        filled = prefill(fields_for(task.inputs), tasks.repo_inputs_of(run))
         notes = left_out(filled, "that run")
         if run.dry_run and not task.supports_dry_run:
             notes.append("That run was a dry run, but this task no longer has one: this would be a real run.")
