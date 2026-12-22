@@ -267,7 +267,7 @@ A worker then runs it in its own process:
 | `succeeded` | succeeds. Its result holds `repo`, `task`, `exit_code`, `outcome`, `done` and `total`, and for a `prints_only` task the command's `output` (up to 64 KiB) |
 | `cancelled` | is cancelled |
 | `busy` | is retried while attempts are left (error code `repo_busy`), else fails |
-| `failed`, `crashed`, `invalid_input` | fails with error code `repo_failed`, `repo_crashed` or `repo_invalid_input`, and the end of the command's standard error |
+| `failed`, `crashed`, `invalid_input` | fails with error code `repo_failed`, `repo_crashed` or `repo_invalid_input`, and the end of the command's standard error: its last 500 characters, from the start of a line when one starts there |
 | timeout | is retried while attempts are left, else fails with error code `timeout` |
 
 Inputs that no longer fit the manifest copy fail the run with `repo_invalid_input`. A missing program or working
@@ -298,6 +298,9 @@ The run's progress is kept in the database (see [Tasks](../operations/tasks.md#t
 latest `progress`, every item with its status and error, the `run.finished` outcome, and a log line for every event
 message and error. `project-action-hub show RUN_ID` prints it, the web UI's run page shows it live, the API's `GET /runs/{run_id}`
 returns it as `progress`, and `tasks.repo_progress()` returns it to any interface. A new attempt starts its progress afresh.
+
+What the command printed is on the run's page too, and `project-action-hub output RUN_ID` and the API's
+`GET /runs/{run_id}/output/{stdout|stderr}` return it in full ([Running the app](../operations/running.md#web-ui)).
 
 Recording progress never decides how a run ends. If the database still refuses it when the command ends, the run
 ends by the exit code all the same, but its progress is incomplete (`done` and `total` in the result may be `null`),

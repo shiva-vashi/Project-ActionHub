@@ -64,3 +64,13 @@ def make_app(
 def clear_app_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     for name in ("APP_ENV", "APP_CONFIG_DIR"):
         monkeypatch.delenv(name, raising=False)
+
+
+def write_output(app: tasks.App, run_id: str, *, stdout: bytes | None = None, stderr: bytes | None = None) -> Path:
+    """Put the given output files in the run's folder, as its command would leave them. Returns the folder."""
+    folder = app.config.paths.output_dir / run_id
+    folder.mkdir(parents=True, exist_ok=True)
+    for name, data in (("stdout.txt", stdout), ("stderr.txt", stderr)):
+        if data is not None:
+            (folder / name).write_bytes(data)
+    return folder

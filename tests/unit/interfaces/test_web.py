@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from helpers.app import make_app
+from helpers.app import make_app, write_output
 from helpers.repos import manifest, onboard_tool_repo, repo_entry, write_contract_dir, write_repo, write_tool_repo
 from project_action_hub import tasks
 from project_action_hub.core.exceptions import ConfigError
@@ -457,3 +457,130 @@ def test_static_files_are_served(tmp_path: Path, path: str, kind: str) -> None:
     # Assert
     assert response.status_code == 200
     assert kind in response.headers["content-type"]
+
+
+# A repository run's output
+
+
+def repo_run(app: tasks.App) -> str:
+    return tasks.queue_repo_task(app, "Tool-Repo", "make", {"count": 1}, ctx=LogContext.start()).run_id
+
+
+def streams(page: str) -> dict[str, str]:
+    """The page's output boxes: stream name → the box's HTML."""
+    found = re.findall(r'<details class="stream" data-keep="(\w+)" open>(.*?)</details>', page, re.DOTALL)
+    return dict(found)
+
+
+def test_run_page_shows_each_streams_tail_size_and_link(tmp_path: Path) -> None:
+    # Arrange
+    http, app = repo_client(tmp_path)
+    run_id = repo_run(app)
+    write_output(app, run_id, stdout=b"".join(b"line %d\n" % n for n in range(300)), stderr=b"")
+
+    # Act
+    page = streams(http.get(f"/runs/{run_id}").text)
+    panel = streams(http.get(f"/runs/{run_id}/progress").text)
+
+    # Assert
+    assert page == panel
+    assert list(page) == ["stdout", "stderr"]
+    assert "2.6 kB" in page["stdout"]
+    assert "The last 200 lines." in page["stdout"]
+    assert f'<a href="/runs/{run_id}/output/stdout">' in page["stdout"]
+    assert ">\nline 100\n" in page["stdout"]
+    assert "line 299</pre>" in page["stdout"]
+    assert "empty" in page["stderr"]
+    assert "<a " not in page["stderr"]
+    assert " hidden>" in page["stderr"]
+
+
+def test_run_page_escapes_the_output(tmp_path: Path) -> None:
+    # Arrange
+    http, app = repo_client(tmp_path)
+    run_id = repo_run(app)
+    write_output(app, run_id, stdout=b"</pre><script>alert(1)</script>", stderr=b"<img src=x onerror=alert(1)>")
+
+    # Act
+    pages = [http.get(f"/runs/{run_id}{path}").text for path in ("", "/progress")]
+
+    # Assert
+    for page in pages:
+        assert "&lt;/pre&gt;&lt;script&gt;alert(1)&lt;/script&gt;</pre>" in page
+        assert "<script>alert" not in page
+        assert "<img" not in page
+
+
+def test_run_page_without_output_files_says_why(tmp_path: Path) -> None:
+    # Arrange
+    http, app = repo_client(tmp_path)
+    run_id = repo_run(app)
+
+    # Act
+    waiting = streams(http.get(f"/runs/{run_id}").text)
+    app.queue.cancel(run_id, ctx=LogContext.start())
+    ended = streams(http.get(f"/runs/{run_id}").text)
+
+    # Assert
+    assert "not started" in waiting["stdout"]
+    assert "not available" in ended["stderr"]
+    assert "The command never started, or its output was deleted." in ended["stderr"]
+    assert "<a " not in ended["stderr"]
+
+
+def test_run_of_another_task_has_no_output_section(tmp_path: Path) -> None:
+    # Arrange
+    http, app = client(tmp_path)
+    run = app.queue.submit("greet", ctx=LogContext.start())
+    write_output(app, run.run_id, stdout=b"text")
+
+    # Act
+    page = http.get(f"/runs/{run.run_id}")
+    file = http.get(f"/runs/{run.run_id}/output/stdout")
+
+    # Assert
+    assert 'id="output"' not in page.text
+    assert file.status_code == 404
+
+
+def test_output_file_is_plain_text_never_html(tmp_path: Path) -> None:
+    # Arrange
+    http, app = repo_client(tmp_path)
+    run_id = repo_run(app)
+    text = "<html><script>alert(1)</script> é✓\r\n" * 5000
+    write_output(app, run_id, stdout=text.encode())
+
+    # Act
+    response = http.get(f"/runs/{run_id}/output/stdout")
+
+    # Assert
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "text/plain; charset=utf-8"
+    assert response.headers["x-content-type-options"] == "nosniff"
+    assert response.text == text
+
+
+@pytest.mark.parametrize(
+    ("path", "status"),
+    [
+        pytest.param("run-nope/output/stdout", 404, id="unknown-run"),
+        pytest.param("{run}/output/stderr", 404, id="no-file"),
+        pytest.param("{run}/output/events.jsonl", 422, id="unknown-stream"),
+        pytest.param("{run}/output/..%2F..%2Fsecret.txt", 404, id="path-in-the-stream"),
+        pytest.param("..%2F{run}/output/stdout", 404, id="path-in-the-run"),
+        pytest.param("..%5C{run}/output/stdout", 404, id="windows-path-in-the-run"),
+    ],
+)
+def test_output_file_only_answers_for_stored_runs_and_fixed_names(tmp_path: Path, path: str, status: int) -> None:
+    # Arrange
+    http, app = repo_client(tmp_path)
+    run_id = repo_run(app)
+    folder = write_output(app, run_id, stdout=b"text")
+    (folder / "events.jsonl").write_text("{}", encoding="utf-8")
+    (folder.parent / "secret.txt").write_text("secret", encoding="utf-8")
+
+    # Act
+    response = http.get(f"/runs/{path.format(run=run_id)}")
+
+    # Assert
+    assert response.status_code == status

@@ -1,4 +1,5 @@
-{# A repository task run's progress. The run page polls /runs/<run_id>/progress for it while the run is going. #}
+{# A repository task run's progress and output. The run page polls /runs/<run_id>/progress for them while the run is
+   going. #}
 <section class="panel" id="progress" data-progress-url="/runs/{{ run.run_id | urlencode }}/progress"
   data-status="{{ run.status }}" data-finished="{{ 'true' if run.finished else 'false' }}" aria-live="polite">
   <div class="page-head">
@@ -36,7 +37,7 @@
   {% endif %}
   <h3>Log</h3>
   {% if progress.logs %}
-  <ol class="log">
+  <ol class="log" data-keep="log">
     {% for log in progress.logs %}
     <li class="{{ log.level }}">{{ log.time }} {{ log.level | upper }} {% if log.source == "hub" %}<span class="source">[ActionHub]</span> {% endif %}{{ log.message }}</li>
     {% endfor %}
@@ -46,3 +47,4 @@
   {% endif %}
   {% endif %}
 </section>
+{% include "_output.html" %}

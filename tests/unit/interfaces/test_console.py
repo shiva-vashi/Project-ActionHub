@@ -1,11 +1,12 @@
 """Tests for the console interface, through console.main() as the project-action-hub script calls it."""
 
+import io
 import json
 from pathlib import Path
 
 import pytest
 
-from helpers.app import clear_app_environment, make_config_dir
+from helpers.app import clear_app_environment, make_config_dir, write_output
 from helpers.engine import build_registry
 from helpers.repos import manifest, onboard_tool_repo, repo_entry, write_contract_dir, write_repo
 from project_action_hub import tasks
@@ -522,3 +523,85 @@ def test_command_line_defaults_to_this_platform(monkeypatch: pytest.MonkeyPatch)
 
     # Assert
     assert (on_windows, on_linux) == ('"a b" c', "'a b' c")
+
+
+# output
+
+
+def repo_run_id(config_dir: Path, capsys: pytest.CaptureFixture[str], **files: bytes) -> str:
+    """The ID of a queued run of the tool repository, with `files` (stdout, stderr) as its output so far."""
+    onboard_tool_repo(config_dir.parent)
+    assert cli(config_dir, "run-repo", "Tool-Repo", "make", "-p", "count=1") == EXIT_OK
+    run_id = capsys.readouterr().out.split()[1]
+    write_output(tasks.open_app(config_dir=config_dir, configure_logs=False), run_id, **files)
+    return run_id
+
+
+@pytest.mark.parametrize(
+    ("options", "expected"),
+    [
+        pytest.param([], "one\ntwo\nthree\n", id="everything"),
+        pytest.param(["--tail", "2"], "two\nthree\n", id="tail"),
+        pytest.param(["--stderr"], "oops\n\n", id="stderr"),
+        pytest.param(["--stderr", "--tail", "9"], "oops\n\n", id="stderr-tail"),
+    ],
+)
+def test_output_prints_the_chosen_stream(
+    config_dir: Path, capsys: pytest.CaptureFixture[str], options: list[str], expected: str
+) -> None:
+    # Arrange: the last line of stdout has no line break yet, stderr ends in a lone carriage return
+    run_id = repo_run_id(config_dir, capsys, stdout=b"one\r\ntwo\r\nthree", stderr=b"oops\n\r")
+
+    # Act
+    code = cli(config_dir, "output", run_id, *options)
+
+    # Assert
+    assert code == EXIT_OK
+    assert capsys.readouterr().out == expected
+
+
+def test_output_empty_file_prints_nothing(config_dir: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    # Arrange
+    run_id = repo_run_id(config_dir, capsys, stdout=b"")
+
+    # Act
+    codes = [cli(config_dir, "output", run_id, *options) for options in ([], ["--tail", "5"])]
+
+    # Assert
+    assert codes == [EXIT_OK, EXIT_OK]
+    assert capsys.readouterr().out == ""
+
+
+def test_output_on_a_cp1252_terminal_escapes_what_it_cant_show(
+    config_dir: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Arrange
+    run_id = repo_run_id(config_dir, capsys, stdout="é ✓ 日\n".encode() + b"\xff\n")
+    written = io.BytesIO()
+    terminal = io.TextIOWrapper(written, encoding="cp1252", newline="\r\n")
+    monkeypatch.setattr("sys.stdout", terminal)
+
+    # Act
+    code = cli(config_dir, "output", run_id)
+    terminal.flush()
+
+    # Assert
+    assert code == EXIT_OK
+    assert written.getvalue().decode("cp1252") == "é \\u2713 \\u65e5\r\n\\ufffd\r\n"
+
+
+def test_output_that_doesnt_exist_fails_with_one_line(config_dir: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    # Arrange
+    waiting = repo_run_id(config_dir, capsys)
+    other = queued_id(config_dir, capsys)
+
+    # Act
+    codes = [cli(config_dir, "output", run_id) for run_id in ("run-nope", waiting, other)]
+
+    # Assert
+    assert codes == [EXIT_FAILED] * 3
+    assert capsys.readouterr().err.splitlines() == [
+        "Error: No run 'run-nope'",
+        f"Error: Run {waiting} has no stdout file",
+        f"Error: Run {other} isn't a repository task run, so it has no output files",
+    ]

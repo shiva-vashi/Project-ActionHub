@@ -5,7 +5,8 @@ wires services to an ops feature; the work itself lives in ops/.
 
 The interfaces never touch the engine directly: they call open_app() and then the App's queue, run_here(),
 wait_for(), run_worker() or backup_database(). The App's repos lists the onboarded repositories and their tasks;
-queue_repo_task() queues a run of one of them (the repo-task task) and repo_progress() reads how far it got.
+queue_repo_task() queues a run of one of them (the repo-task task), repo_progress() reads how far it got, and
+repo_output_tail() and repo_output_text() read what its command printed.
 """
 
 import os
@@ -15,7 +16,7 @@ import sys
 import threading
 import time
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
@@ -30,6 +31,7 @@ from project_action_hub.core.clock import Clock
 from project_action_hub.core.config import LoadedConfig, load_config
 from project_action_hub.core.config.loader import CONFIG_DIR_VARIABLE, ENVIRONMENT_VARIABLE
 from project_action_hub.core.db import MigrationSource, database_path
+from project_action_hub.core.exceptions import OutputNotFoundError
 from project_action_hub.core.logging import LogContext, configure_logging, configure_run_logging
 from project_action_hub.core.tasking import (
     EXIT_BUSY,
@@ -47,7 +49,15 @@ from project_action_hub.core.tasking import (
 )
 from project_action_hub.core.tasking.locks import FileLock
 from project_action_hub.ops import repo_tasks
-from project_action_hub.ops.repo_tasks import RepoRunProgress, RepoTaskParams, run_repo_task
+from project_action_hub.ops.repo_tasks import (
+    OutputStream,
+    RepoRunProgress,
+    RepoTaskParams,
+    output_tail,
+    output_text,
+    run_repo_task,
+)
+from project_action_hub.services.files import TextTail
 from project_action_hub.services.repos import Repo, RepoCatalog, RepoTask
 
 # What the interfaces use: the calls below, and the types they read, so they import nothing under tasks.py.
@@ -57,15 +67,19 @@ __all__ = [
     "REPO_TASK",
     "RUN_CLAIMED_COMMAND",
     "App",
+    "OutputStream",
     "Repo",
     "RepoRunProgress",
     "RepoTask",
+    "TextTail",
     "backup_database",
     "child_command",
     "child_environment",
     "open_app",
     "queue_repo_task",
     "read_config",
+    "repo_output_tail",
+    "repo_output_text",
     "repo_progress",
     "run_claimed",
     "run_here",
@@ -83,6 +97,7 @@ REPO_TASK = "repo-task"
 
 RUN_CLAIMED_COMMAND = "run-claimed"
 WORKER_LOCK_WAIT_SECONDS = 5.0
+OUTPUT_TAIL_LINES, OUTPUT_TAIL_BYTES = 200, 64 * 1024  # how much of an output file repo_output_tail() reads
 
 
 # One task runs every onboarded repository's tasks: the registry is fixed when a process starts, while the catalog
@@ -186,6 +201,31 @@ def queue_repo_task(  # noqa: PLR0913 - one keyword per request option
 def repo_progress(app: App, run_id: str, *, log_limit: int | None = None) -> RepoRunProgress | None:
     """How far a repository task run got, or None for any other run, or one that hasn't started."""
     return build_repo_run_store(app.config, clock=app.engine.clock).get(run_id, log_limit=log_limit)
+
+
+def repo_output_tail(
+    app: App,
+    run: RunRecord,
+    stream: OutputStream,
+    *,
+    max_lines: int = OUTPUT_TAIL_LINES,
+    max_bytes: int = OUTPUT_TAIL_BYTES,
+) -> TextTail:
+    """The end of what a repository task run's command printed so far. Raises OutputNotFoundError for any other run,
+    or when there's no file."""
+    return output_tail(_repo_run_dir(app, run), stream, max_lines=max_lines, max_bytes=max_bytes)
+
+
+def repo_output_text(app: App, run: RunRecord, stream: OutputStream) -> Iterator[str]:
+    """Everything a repository task run's command printed so far, in chunks. Raises like repo_output_tail()."""
+    return output_text(_repo_run_dir(app, run), stream)
+
+
+def _repo_run_dir(app: App, run: RunRecord) -> Path:
+    """The run's output folder. It takes the stored run, so its path never comes from what a caller typed."""
+    if run.task != REPO_TASK:
+        raise OutputNotFoundError(f"Run {run.run_id} isn't a repository task run, so it has no output files")
+    return app.config.paths.output_dir / run.run_id
 
 
 def run_here(app: App, run_id: str) -> int:

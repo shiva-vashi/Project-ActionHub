@@ -41,6 +41,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   ([Adding a task](docs/template/adding-a-task.md)).
 - `scripts/register-scheduled-task.ps1 -Repo <name> -Task <task>` schedules an onboarded repository's task
   ([Running the app](docs/operations/running.md#scripts)).
+- A repository task run's page shows the command's output: the last 200 lines of its standard output and standard error,
+  updated while it runs, each with its size and a link to the whole file as plain text. The console's
+  `output RUN_ID [--stderr] [--tail N]` and the API's `GET /runs/{run_id}/output/{stdout|stderr}` give the same
+  ([Running the app](docs/operations/running.md#web-ui)).
 
 ### Changed
 
@@ -80,6 +84,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 - `tasks.max_concurrent` is `2` (was `1`), so two repositories' tasks can run at once
   ([Configuration](docs/reference/configuration.md#tasks)).
+
+- The error of a failed repository task run quotes the end of standard error from the start of a line when it can,
+  instead of from the middle of one, and no longer reads the whole file for it
+  ([Task contract](docs/reference/task-contract.md#running-a-repository-task)).
+- The run page's progress log keeps its scroll position when the page updates
+  ([Running the app](docs/operations/running.md#web-ui)).
 
 ### Removed
 

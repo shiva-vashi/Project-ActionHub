@@ -422,6 +422,30 @@ def test_run_repo_task_failing_exit_code_raises_by_its_outcome(
     assert (progress.exit_code, progress.outcome) == (code, error_code.removeprefix("repo_"))
 
 
+@pytest.mark.parametrize(
+    ("stderr", "excerpt"),
+    [
+        pytest.param(
+            "a" * 600 + "\n" + "b" * 300 + "\nValueError: no\n", "b" * 300 + "\nValueError: no", id="cut-line"
+        ),
+        pytest.param("a\n" + "b" * 500, "b" * 500, id="line-starts-at-the-limit"),
+        pytest.param("a\n" + "b" * 501, "b" * 500, id="one-long-line"),
+        pytest.param("é" * 100_000 + "\nlast\n", "last", id="over-the-read-limit"),
+        pytest.param(" \n\n", "", id="blank"),
+    ],
+)
+def test_run_repo_task_failing_quotes_stderr_from_a_line_start(hub: Harness, stderr: str, excerpt: str) -> None:
+    # Arrange
+    ctx = hub.context()
+
+    # Act
+    with pytest.raises(RepoRunError) as caught:
+        run_repo_task(ctx, params_of(ctx), hub.tools(exits(9, stderr=stderr)))
+
+    # Assert
+    assert str(caught.value).partition("(failed)")[2] == (f": {excerpt}" if excerpt else "")
+
+
 def test_run_repo_task_failing_without_stderr_names_the_code_alone(hub: Harness) -> None:
     # Arrange
     ctx = hub.context()

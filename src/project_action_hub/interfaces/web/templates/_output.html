@@ -1,0 +1,20 @@
+{# The end of what the run's command printed. app.js updates each [data-part] in place while the run is going, so the
+   streams the user closed stay closed and the text they scrolled to stays put. The output is untrusted: always escaped,
+   never marked safe. #}
+{% if output %}
+<section class="panel" id="output">
+  <h2>Output</h2>
+  {% for name, tail in output %}
+  <details class="stream" data-keep="{{ name }}" open>
+    <summary data-part="{{ name }}-head">{{ name }}
+      <span class="muted">{% if not tail %}{{ "not available" if run.finished else "not started" }}{% elif not tail.size %}empty{% else %}{{ tail.size | filesizeformat }}{% endif %}</span></summary>
+    <p class="muted" data-part="{{ name }}-info">
+      {%- if tail and tail.size %}{% if tail.truncated %}The last {{ tail.line_count }} line{{ "" if tail.line_count == 1 else "s" }}. {% endif %}<a href="/runs/{{ run.run_id | urlencode }}/output/{{ name }}">Open the full {{ name }}</a>
+      {%- elif not tail and run.finished %}The command never started, or its output was deleted.
+      {%- endif %}</p>
+    <pre class="output" data-part="{{ name }}-tail" data-keep="{{ name }}-tail" tabindex="0" aria-label="{{ name }}"{% if not tail or not tail.text %} hidden{% endif %}>
+{{ tail.text if tail }}</pre>
+  </details>
+  {% endfor %}
+</section>
+{% endif %}

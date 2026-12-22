@@ -7,6 +7,7 @@ and their progress, cancel them, change their priority.
     GET   /runs?status=&task=&limit=
     GET   /runs/queue                     running runs, then queued runs in start order
     GET   /runs/{run_id}                  the run, its steps and, for a repository task, its progress
+    GET   /runs/{run_id}/output/{stream}  what a repository task's command printed: stdout or stderr, as plain text
     POST  /runs/{run_id}/cancel
     PATCH /runs/{run_id}                  {"priority"}
     GET   /repos                          the onboarded repositories and their tasks
@@ -15,8 +16,8 @@ and their progress, cancel them, change their priority.
     POST  /repos/{repo}/tasks/{task}      {"inputs", "priority", "dry_run"}  → 201 and the run
 
 With server.api_token set, every call but /health needs `Authorization: Bearer <token>`. Errors are
-{"error", "detail", "tracking_id"} with 404 (unknown task, run or repository), 409 (the run's state forbids it),
-422 (bad input) or 503 (the repositories can't be read).
+{"error", "detail", "tracking_id"} with 404 (unknown task, run or repository, or no such output), 409 (the run's
+state forbids it), 422 (bad input) or 503 (the repositories can't be read).
 """
 
 import dataclasses
@@ -24,7 +25,7 @@ import hmac
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException, Query, Request, status
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from project_action_hub import __version__, tasks
@@ -32,19 +33,21 @@ from project_action_hub.core.exceptions import (
     AppError,
     ConfigError,
     InvalidRunStateError,
+    OutputNotFoundError,
     RepoCatalogError,
     RepoNotFoundError,
     RunNotFoundError,
     UnknownTaskError,
 )
 from project_action_hub.core.tasking import InvalidRequestError, RunRecord, RunStatus, StepRecord
-from project_action_hub.interfaces.http import add_common_middleware, request_log
+from project_action_hub.interfaces.http import add_common_middleware, plain_text, request_log
 
 SOURCE = "api"
 ERROR_STATUS: dict[type[AppError], int] = {
     UnknownTaskError: status.HTTP_404_NOT_FOUND,
     RunNotFoundError: status.HTTP_404_NOT_FOUND,
     RepoNotFoundError: status.HTTP_404_NOT_FOUND,
+    OutputNotFoundError: status.HTTP_404_NOT_FOUND,
     RepoCatalogError: status.HTTP_503_SERVICE_UNAVAILABLE,
     InvalidRunStateError: status.HTTP_409_CONFLICT,
     InvalidRequestError: status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -148,6 +151,10 @@ def create_app(app: tasks.App) -> FastAPI:
         progress = tasks.repo_progress(app, run_id)
         body["progress"] = None if progress is None else dataclasses.asdict(progress)
         return body
+
+    @router.get("/runs/{run_id}/output/{stream}", response_class=StreamingResponse)
+    def get_output(run_id: str, stream: tasks.OutputStream) -> StreamingResponse:
+        return plain_text(tasks.repo_output_text(app, app.queue.get(run_id), stream))
 
     @router.post("/runs/{run_id}/cancel")
     def cancel(run_id: str, request: Request) -> dict[str, Any]:

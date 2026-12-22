@@ -3,6 +3,7 @@
 from importlib.resources import files
 
 from project_action_hub.core.db import MigrationSource
+from project_action_hub.ops.repo_tasks.output import OutputStream, output_tail, output_text
 from project_action_hub.ops.repo_tasks.runner import (
     RepoRunError,
     RepoRunTools,
@@ -17,6 +18,7 @@ MIGRATIONS = MigrationSource("repo_tasks", files("project_action_hub.ops.repo_ta
 
 __all__ = [
     "MIGRATIONS",
+    "OutputStream",
     "RepoRunError",
     "RepoRunItem",
     "RepoRunLog",
@@ -25,6 +27,8 @@ __all__ = [
     "RepoRunTools",
     "RepoTaskParams",
     "outcome_of",
+    "output_tail",
+    "output_text",
     "repo_environment",
     "run_repo_task",
 ]

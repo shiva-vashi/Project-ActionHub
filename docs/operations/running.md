@@ -33,12 +33,17 @@ Control blocks the `.venv\Scripts\project-action-hub.exe` launcher, use `uv run 
 | `runs [--status S] [--task T] [--limit N] [--json]` | recent runs, newest first |
 | `queue [--json]` | running runs, then queued runs by priority and age |
 | `show RUN_ID [--json]` | one run, its inputs, result and steps; for a repository task, also its command line (quoted as this platform's shell reads it: Windows rules on Windows), progress, items and latest 20 log lines (`--json`: every line, under `progress`) |
+| `output RUN_ID [--stderr] [--tail N]` | what a repository task run's command printed so far: its whole standard output, or with `--stderr` its standard error; `--tail N` prints only the last N lines (from at most the last 8 MiB) |
 | `cancel RUN_ID` | cancel a queued run; ask a running one to stop at its next step |
 | `priority RUN_ID N` | change a queued run's priority |
 | `config show [--scope S]` | every setting, its value (secrets masked) and the file or variable that set it |
 | `db backup TARGET` | copy the database (a file, or into an existing folder) while the app runs |
 
 `--tracking-id ID` logs the command under your own tracking ID, to follow one request across systems.
+
+`output` prints a character the terminal's encoding doesn't have as an escape such as `\u2713`. That can happen when you
+send it to a file or a pipe on Windows, where Python uses the system's code page: set `PYTHONIOENCODING=utf-8` first to
+get every character as it is.
 
 ### Exit codes
 
@@ -84,6 +89,7 @@ JSON over HTTP; FastAPI's docs are at `/docs`.
 | `GET /runs?status=&task=&limit=` | recent runs |
 | `GET /runs/queue` | running, then queued runs |
 | `GET /runs/{run_id}` | the run, its steps and `progress`: a repository task run's progress, else `null` |
+| `GET /runs/{run_id}/output/{stdout\|stderr}` | everything a repository task's command printed so far to that stream, as `text/plain` in UTF-8; `404` for any other run, or when there's no such file |
 | `POST /runs/{run_id}/cancel` | cancel it |
 | `PATCH /runs/{run_id}` | `{"priority": N}` |
 | `GET /repos` | the onboarded repositories: `name`, `path`, `ok`, `problems`, and `tasks` with each one's `inputs` schema |
@@ -93,8 +99,8 @@ JSON over HTTP; FastAPI's docs are at `/docs`.
 
 - **Tracking:** send `X-Tracking-ID` (or `X-Request-ID`) and the request, its run and the run's steps log under it;
   the response returns it in `X-Tracking-ID`. Each request logs one `http.request` event with status and duration.
-- **Errors:** `{"error", "detail", "tracking_id"}` with `404` unknown task, run or repository, `409` the run's state
-  forbids it, `422` bad input, `503` the repositories can't be read.
+- **Errors:** `{"error", "detail", "tracking_id"}` with `404` unknown task, run or repository, or no such output, `409` the
+  run's state forbids it, `422` bad input, `503` the repositories can't be read.
 - **Access:** only `Host` headers in `server.allowed_hosts` are served. With `APP__SERVER__API_TOKEN` set, every call
   but `/health` needs `Authorization: Bearer <token>`. The API refuses to listen beyond this machine without a token.
 
@@ -110,7 +116,8 @@ sidebar; the choice is kept in the browser. A click anywhere on a repository's o
 | `/repos/<repo>` | the repository's tasks, grouped by category (tasks without one under *Other*), with badges for exclusive, dry-run and prints-only tasks |
 | `/repos/<repo>/tasks/<task>` | the task's form, made from its inputs schema (below); **Queue run** queues it and opens its run |
 | `/runs` | running, queued and recent runs (it refreshes every 10 s), and a form to queue any registered task with JSON inputs |
-| `/runs/<run_id>` | one run with its steps, a cancel button and a priority form; for a repository task, its live progress |
+| `/runs/<run_id>` | one run with its steps, a cancel button and a priority form; for a repository task, its live progress and output |
+| `/runs/<run_id>/output/<stdout or stderr>` | everything a repository task's command printed to that stream, as plain text |
 
 A task's form has one field per input, required inputs first and marked `*`:
 
@@ -128,8 +135,20 @@ supports one. Inputs that don't fit the task show the form again with the reason
 
 A repository task's run page shows its progress: a done/total bar, its items with their status and errors, the
 latest 200 log lines and, once the command has ended, its outcome and exit code. While the run is queued or running
-the page fetches the progress every 2 s (`/runs/<run_id>/progress`), and reloads itself when the run starts or ends;
-without JavaScript it refreshes every 5 s.
+the page fetches the progress and the output every 2 s (`/runs/<run_id>/progress`), and reloads itself when the run
+starts or ends; without JavaScript it refreshes every 5 s.
+
+Under the progress, **Output** shows the end of the command's standard output and standard error: the last 200 lines of
+each, from at most the file's last 64 KiB, with the file's size and a link to all of it as plain text. A stream with
+nothing in it is marked *empty*. While the run is going:
+
+- A box scrolled to its end follows the new lines. Scroll up to read and its text stays still until you scroll back
+  to the end.
+- A stream you closed stays closed, also when the page reloads itself.
+- Lines show once the command has written them to its file. Many programs, Python's among them, hold back their
+  standard output in blocks when it isn't a terminal, so it can arrive late; standard error usually comes at once.
+
+A retry starts both files afresh, so they hold the latest attempt's output.
 
 Forms are accepted only from the UI's own origin (`Origin` or `Referer` in `server.allowed_hosts`). The UI has no
 sign-in, so it only listens on this machine; to reach it from elsewhere, put it behind a reverse proxy that

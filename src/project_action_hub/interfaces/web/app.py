@@ -1,11 +1,12 @@
 """The web UI: the onboarded repositories, a form per repository task, the queue and recent runs, and a page per
-run with its steps, live progress for a repository task, a cancel button and a priority form.
+run with its steps, a repository task's live progress and output, a cancel button and a priority form.
 
     /                                the repositories, one card each; POST /repos/reload reads the catalog again
     /repos/<repo>                    a repository's tasks, by category
     /repos/<repo>/tasks/<task>       a task's form, made from its inputs schema; POST queues a run
     /runs                            running, queued and recent runs, and a form to queue any registered task
-    /runs/<run_id>                   one run; /runs/<run_id>/progress is its progress panel, which the page polls
+    /runs/<run_id>                   one run; /runs/<run_id>/progress is its progress and output, which the page polls
+    /runs/<run_id>/output/<stream>   all of a repository task's stdout or stderr, as plain text
 
 Forms post back to the same origin only: a POST whose Origin (or Referer) isn't one of server.allowed_hosts is
 refused, so another site can't make the browser queue or cancel runs.
@@ -20,7 +21,7 @@ from urllib.parse import quote, urlsplit
 
 from fastapi import Depends, FastAPI, Form, HTTPException, Request, status
 from fastapi.params import Depends as Dependency
-from fastapi.responses import HTMLResponse, RedirectResponse, Response
+from fastapi.responses import HTMLResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.concurrency import run_in_threadpool
@@ -29,13 +30,14 @@ from project_action_hub import __version__, tasks
 from project_action_hub.core.exceptions import (
     AppError,
     InvalidRunStateError,
+    OutputNotFoundError,
     RepoCatalogError,
     RepoNotFoundError,
     RunNotFoundError,
     UnknownTaskError,
 )
 from project_action_hub.core.tasking import InvalidRequestError, RunRecord, RunStatus
-from project_action_hub.interfaces.http import add_common_middleware, request_log
+from project_action_hub.interfaces.http import add_common_middleware, plain_text, request_log
 from project_action_hub.interfaces.web.forms import fields_for, parse_inputs
 
 SOURCE = "web"
@@ -48,6 +50,7 @@ ERROR_STATUS: dict[type[AppError], int] = {
     UnknownTaskError: status.HTTP_404_NOT_FOUND,
     RunNotFoundError: status.HTTP_404_NOT_FOUND,
     RepoNotFoundError: status.HTTP_404_NOT_FOUND,
+    OutputNotFoundError: status.HTTP_404_NOT_FOUND,
     InvalidRunStateError: status.HTTP_409_CONFLICT,
     InvalidRequestError: status.HTTP_422_UNPROCESSABLE_CONTENT,
     RepoCatalogError: status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -148,13 +151,19 @@ def create_app(app: tasks.App) -> FastAPI:
             params=json.dumps(record.params, indent=2),
             result=None if record.result is None else json.dumps(record.result, indent=2),
             progress=tasks.repo_progress(app, run_id, log_limit=PROGRESS_LOG_LINES),
+            output=output_tails(app, record),
         )
 
     @web.get("/runs/{run_id}/progress", response_class=HTMLResponse)
     def progress_panel(request: Request, run_id: str) -> HTMLResponse:
         record = app.queue.get(run_id)
         progress = tasks.repo_progress(app, run_id, log_limit=PROGRESS_LOG_LINES)
-        return templates.TemplateResponse(request, "_progress.html", {"run": record, "progress": progress})
+        values = {"run": record, "progress": progress, "output": output_tails(app, record)}
+        return templates.TemplateResponse(request, "_progress.html", values)
+
+    @web.get("/runs/{run_id}/output/{stream}", response_class=StreamingResponse)
+    def output_file(run_id: str, stream: tasks.OutputStream) -> StreamingResponse:
+        return plain_text(tasks.repo_output_text(app, app.queue.get(run_id), stream))
 
     @web.post("/runs", dependencies=[Depends(same_origin)])
     def submit(  # noqa: PLR0913, PLR0917 - FastAPI passes one parameter per form field
@@ -269,6 +278,19 @@ def run_repo(run: RunRecord) -> tuple[str, str] | None:
     if run.task != tasks.REPO_TASK:
         return None
     return str(run.params.get("repo", "")), str(run.params.get("task", ""))
+
+
+def output_tails(app: tasks.App, run: RunRecord) -> list[tuple[str, tasks.TextTail | None]]:
+    """Each output stream's name and tail, None when it has no file. Empty for a run that isn't a repository's."""
+    if run_repo(run) is None:
+        return []
+    tails: list[tuple[str, tasks.TextTail | None]] = []
+    for stream in tasks.OutputStream:
+        try:
+            tails.append((stream.value, tasks.repo_output_tail(app, run, stream)))
+        except OutputNotFoundError:
+            tails.append((stream.value, None))
+    return tails
 
 
 def run_title(run: RunRecord) -> str:

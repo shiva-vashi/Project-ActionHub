@@ -5,13 +5,14 @@ line on stderr and exit 1; `run --now` and `run --wait` exit with the run's code
 """
 
 import dataclasses
+import io
 import json
 import shlex
 import signal
 import subprocess
 import sys
 import threading
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Any
@@ -35,6 +36,7 @@ PROG_NAME = "project-action-hub"
 SOURCE = "console"
 QUIET = "WARNING"  # console level for commands whose output is their result
 SHOW_LOG_LINES = 20  # a repository task run's latest log lines that `show` prints
+TAIL_BYTES = 8 * 1024 * 1024  # `output --tail` reads at most this much of the file's end
 
 cli = typer.Typer(name=PROG_NAME, no_args_is_help=True, add_completion=False, help=__doc__.split("\n")[0])
 config_cli = typer.Typer(no_args_is_help=True, help="Show the config.")
@@ -333,6 +335,45 @@ def show(
         typer.echo(f"  step {_step_line(step)}")
     if progress is not None:
         _print_progress(progress)
+
+
+@cli.command("output")
+def output(
+    ctx: typer.Context,
+    run_id: Annotated[str, typer.Argument(help="Run ID")],
+    stderr: Annotated[bool, typer.Option("--stderr", help="Its standard error instead of its standard output")] = False,
+    tail: Annotated[int | None, typer.Option(min=1, help="Only the last N lines (default: everything)")] = None,
+) -> None:
+    """Print what a repository task run's command printed so far."""
+    app = _options(ctx).open()
+    record = app.queue.get(run_id)
+    stream = tasks.OutputStream.STDERR if stderr else tasks.OutputStream.STDOUT
+    if tail is None:
+        _print_text(tasks.repo_output_text(app, record, stream))
+    else:
+        end = tasks.repo_output_tail(app, record, stream, max_lines=tail, max_bytes=TAIL_BYTES)
+        if end.size:
+            typer.echo(terminal_text(end.text))
+
+
+def _print_text(chunks: Iterable[str]) -> None:
+    """Print a program's output, ending in a line break."""
+    newlines = io.IncrementalNewlineDecoder(None, translate=True)  # the terminal's own line breaks are added again
+    ended = True
+    for chunk in chunks:
+        text = newlines.decode(chunk)
+        if text:
+            typer.echo(terminal_text(text), nl=False)
+            ended = text.endswith("\n")
+    if not ended or newlines.decode("", final=True):  # a last \r is held back until here
+        typer.echo()
+
+
+def terminal_text(text: str) -> str:
+    """`text` with each character the terminal's encoding (cp1252 for a redirected command on Windows) doesn't have as
+    its escape, such as \\u2713, so printing it can't fail."""
+    encoding = sys.stdout.encoding or "utf-8"
+    return text.encode(encoding, "backslashreplace").decode(encoding)
 
 
 def command_line(argv: Sequence[str], *, windows: bool | None = None) -> str:

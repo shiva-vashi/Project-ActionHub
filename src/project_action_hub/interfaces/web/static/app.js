@@ -1,4 +1,4 @@
-// ActionHub's web UI: the theme toggle, and live progress on a run's page.
+// ActionHub's web UI: the theme toggle, and live progress and output on a run's page.
 (function () {
   "use strict";
 
@@ -19,11 +19,80 @@
     });
   });
 
-  // Progress: while the run is queued or running, fetch its panel again every few seconds. When the run's status
-  // changes (it starts, or ends), reload the whole page once, for its heading, buttons, result and steps.
+  // Output: each stream's box starts at its end, where the latest lines are. A page that reloads itself (below) keeps
+  // which streams are open and where each [data-keep] box was scrolled to, for this tab only.
+  var KEPT = "kept:" + window.location.pathname;
+
+  function atEnd(box) { return box.scrollHeight - box.scrollTop - box.clientHeight < 5; }
+  function toEnd(box) { box.scrollTop = box.scrollHeight; }
+
+  function keepView() {
+    var kept = {};
+    document.querySelectorAll("[data-keep]").forEach(function (part) {
+      kept[part.dataset.keep] = part.tagName === "DETAILS" ? { open: part.open }
+        : { top: part.scrollTop, end: atEnd(part) };
+    });
+    try { sessionStorage.setItem(KEPT, JSON.stringify(kept)); } catch (e) { /* private mode: not kept */ }
+  }
+
+  function restoreView() {
+    var kept = {};
+    try {
+      kept = JSON.parse(sessionStorage.getItem(KEPT)) || {};
+      sessionStorage.removeItem(KEPT);
+    } catch (e) { /* private mode, nothing kept */ }
+    document.querySelectorAll("[data-keep]").forEach(function (part) {
+      var was = kept[part.dataset.keep];
+      if (part.tagName === "DETAILS") {
+        if (was) { part.open = was.open; }
+        var open = part.open;  // a stream that starts open fires "toggle" too, once the page has loaded
+        part.addEventListener("toggle", function () {
+          if (part.open && !open) { toEnd(part.querySelector("pre")); }
+          open = part.open;
+        });
+      } else if (was && !was.end) {
+        part.scrollTop = was.top;
+      } else if (was || part.classList.contains("output")) {
+        toEnd(part);
+      }
+    });
+  }
+
+  restoreView();
+
+  // Progress: while the run is queued or running, fetch its panel and output again every few seconds. When the run's
+  // status changes (it starts, or ends), reload the whole page once, for its heading, buttons, result and steps.
   var panel = document.querySelector("[data-progress-url]");
   if (!panel || panel.dataset.finished === "true") { return; }
   var every = Number(panel.dataset.pollMs || 2000);
+
+  function updateProgress(fresh) {
+    if (fresh.innerHTML === panel.innerHTML) { return; }
+    var log = panel.querySelector(".log");
+    var top = log ? log.scrollTop : 0;
+    var follow = top > 0 && atEnd(log);
+    panel.innerHTML = fresh.innerHTML;
+    log = panel.querySelector(".log");
+    if (log) { if (follow) { toEnd(log); } else { log.scrollTop = top; } }
+  }
+
+  // Only what changed is replaced, in place. A box the user scrolled up in keeps its text until they scroll back to
+  // its end, so what they're reading doesn't move away.
+  function updateOutput(holder) {
+    document.querySelectorAll("[data-part]").forEach(function (part) {
+      var fresh = holder.querySelector('[data-part="' + part.dataset.part + '"]');
+      if (!fresh || fresh.innerHTML === part.innerHTML) { return; }
+      var box = part.classList.contains("output");
+      if (box && !atEnd(part)) { return; }
+      if (box) {
+        part.textContent = fresh.textContent;
+        part.hidden = fresh.hidden;
+        toEnd(part);
+      } else {
+        part.innerHTML = fresh.innerHTML;
+      }
+    });
+  }
 
   function poll() {
     fetch(panel.dataset.progressUrl, { headers: { "Accept": "text/html" }, cache: "no-store" })
@@ -36,8 +105,9 @@
         holder.innerHTML = html;
         var fresh = holder.querySelector("[data-progress-url]");
         if (!fresh) { return; }
-        if (fresh.dataset.status !== panel.dataset.status) { window.location.reload(); return; }
-        panel.innerHTML = fresh.innerHTML;
+        if (fresh.dataset.status !== panel.dataset.status) { keepView(); window.location.reload(); return; }
+        updateProgress(fresh);
+        updateOutput(holder);
         window.setTimeout(poll, every);
       })
       .catch(function () { window.setTimeout(poll, every * 3); });

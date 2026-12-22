@@ -1,4 +1,4 @@
-"""What the API and the web UI share: request tracking, the Host check, and starting the server.
+"""What the API and the web UI share: request tracking, the Host check, plain-text answers, and starting the server.
 
 Every request gets a LogContext: the caller's X-Tracking-ID (or X-Request-ID) when it's valid, else a new ID. The
 response carries it back in X-Tracking-ID, and one http.request event logs the method, path, status and duration.
@@ -6,10 +6,11 @@ response carries it back in X-Tracking-ID, and one http.request event logs the m
 
 import ipaddress
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
 
 import uvicorn
 from fastapi import FastAPI, Request, Response
+from fastapi.responses import StreamingResponse
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from project_action_hub.core.config import ServerSettings
@@ -52,6 +53,11 @@ def add_common_middleware(app: FastAPI, server: ServerSettings, *, operation: st
 def request_log(request: Request) -> LogContext:
     log = getattr(request.state, "log", None)
     return log if isinstance(log, LogContext) else LogContext.start()
+
+
+def plain_text(chunks: Iterator[str]) -> StreamingResponse:
+    """Untrusted text, streamed as text/plain in UTF-8. The browser is told not to guess another type from it."""
+    return StreamingResponse(chunks, media_type="text/plain", headers={"X-Content-Type-Options": "nosniff"})
 
 
 def is_loopback(host: str) -> bool:

@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from helpers.app import make_app
+from helpers.app import make_app, write_output
 from helpers.repos import onboard_tool_repo
 from project_action_hub import tasks
 from project_action_hub.core.exceptions import ConfigError
@@ -281,3 +281,64 @@ def test_repos_need_the_token_when_configured(tmp_path: Path) -> None:
     # Assert
     assert refused.status_code == 401
     assert allowed.status_code == 200
+
+
+# A repository run's output
+
+
+def test_output_is_served_as_plain_text(tmp_path: Path) -> None:
+    # Arrange
+    http, app = repo_client(tmp_path)
+    run_id = http.post("/repos/Tool-Repo/tasks/make", json={"inputs": {"count": 1}}).json()["run_id"]
+    write_output(app, run_id, stdout="<b>é✓</b>\n".encode(), stderr=b"bad \xff byte")
+
+    # Act
+    stdout = http.get(f"/runs/{run_id}/output/stdout")
+    stderr = http.get(f"/runs/{run_id}/output/stderr")
+
+    # Assert
+    assert stdout.status_code == 200
+    assert stdout.headers["content-type"] == "text/plain; charset=utf-8"
+    assert stdout.headers["x-content-type-options"] == "nosniff"
+    assert (stdout.text, stderr.text) == ("<b>é✓</b>\n", "bad \ufffd byte")
+
+
+def test_output_needs_the_token_when_configured(tmp_path: Path) -> None:
+    # Arrange
+    onboard_tool_repo(tmp_path)
+    http, app = client(tmp_path, api_token=TOKEN)
+    headers = {"Authorization": f"Bearer {TOKEN}"}
+    queued = http.post("/repos/Tool-Repo/tasks/make", json={"inputs": {"count": 1}}, headers=headers)
+    path = f"/runs/{queued.json()['run_id']}/output/stdout"
+    write_output(app, queued.json()["run_id"], stdout=b"private")
+
+    # Act
+    missing = http.get(path)
+    wrong = http.get(path, headers={"Authorization": "Bearer nope"})
+    right = http.get(path, headers=headers)
+
+    # Assert
+    assert (missing.status_code, wrong.status_code, right.status_code) == (401, 401, 200)
+    assert "private" not in missing.text + wrong.text
+
+
+def test_output_that_doesnt_exist_maps_to_status_codes(tmp_path: Path) -> None:
+    # Arrange
+    http, _ = repo_client(tmp_path)
+    waiting = http.post("/repos/Tool-Repo/tasks/make", json={"inputs": {"count": 1}}).json()["run_id"]
+    other = http.post("/runs", json={"task": "greet"}).json()["run_id"]
+
+    # Act
+    responses = [
+        http.get(f"/runs/{path}")
+        for path in ("nope/output/stdout", f"{waiting}/output/stdout", f"{other}/output/stdout")
+    ]
+    unknown_stream = http.get(f"/runs/{waiting}/output/events")
+
+    # Assert
+    assert [(r.status_code, r.json()["error"]) for r in responses] == [
+        (404, "RunNotFoundError"),
+        (404, "OutputNotFoundError"),
+        (404, "OutputNotFoundError"),
+    ]
+    assert unknown_stream.status_code == 422

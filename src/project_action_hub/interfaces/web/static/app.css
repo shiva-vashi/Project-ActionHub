@@ -154,6 +154,14 @@ button:hover { filter: brightness(.95); }
 .notes { background: var(--warn-bg); border-radius: 6px; padding: .5rem .75rem; }
 .notes ul { margin: .25rem 0 0; padding-left: 1.2rem; }
 
+/* Output */
+.stream { margin-top: .75rem; }
+.stream summary { cursor: pointer; font-weight: 600; }
+.stream summary .muted { font-weight: 400; margin-left: .35rem; }
+.stream p { margin: .35rem 0; font-size: .85rem; }
+.stream p:empty { display: none; }
+.output { font-family: ui-monospace, monospace; font-size: .8rem; max-height: 24rem; margin: 0; }
+
 /* Progress */
 .bar { height: .7rem; border-radius: 999px; background: var(--line); overflow: hidden; margin: .4rem 0; }
 .bar > span { display: block; height: 100%; background: var(--accent); }

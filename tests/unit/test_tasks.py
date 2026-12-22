@@ -8,11 +8,11 @@ from pathlib import Path
 
 import pytest
 
-from helpers.app import make_app, make_config_dir
+from helpers.app import make_app, make_config_dir, write_output
 from helpers.engine import build_registry
 from helpers.repos import onboard_tool_repo, repo_entry, write_contract_dir, write_repo
 from project_action_hub import tasks
-from project_action_hub.core.exceptions import RepoNotFoundError, UnknownTaskError
+from project_action_hub.core.exceptions import OutputNotFoundError, RepoNotFoundError, UnknownTaskError
 from project_action_hub.core.logging import LogContext, shutdown_logging
 from project_action_hub.core.tasking import EXIT_BUSY, EXIT_OK, InvalidRequestError, RunStatus
 from project_action_hub.core.tasking.locks import FileLock, release_all
@@ -289,3 +289,50 @@ def test_queue_repo_task_unusable_manifest_raises(tmp_path: Path) -> None:
     # Act / Assert
     with pytest.raises(InvalidRequestError, match="Broken's manifest can't be used"):
         tasks.queue_repo_task(app, "Broken", "make", ctx=CTX)
+
+
+# A repository run's output
+
+
+def test_repo_output_reads_the_chosen_stream(tmp_path: Path) -> None:
+    # Arrange
+    onboard_tool_repo(tmp_path)
+    app = make_app(tmp_path)
+    run = tasks.queue_repo_task(app, "Tool-Repo", "make", {"count": 1}, ctx=CTX)
+    write_output(app, run.run_id, stdout=b"1\n2\n3\n", stderr=b"oops\n")
+
+    # Act
+    tail = tasks.repo_output_tail(app, run, tasks.OutputStream.STDOUT, max_lines=2)
+    text = "".join(tasks.repo_output_text(app, run, tasks.OutputStream.STDERR))
+
+    # Assert
+    assert (tail.text, tail.size, tail.truncated) == ("2\n3", 6, True)
+    assert text == "oops\n"
+
+
+def test_repo_output_of_a_run_without_files_isnt_found(tmp_path: Path) -> None:
+    # Arrange: a repository run that hasn't started, and another task's run with a file of that name
+    onboard_tool_repo(tmp_path)
+    app = make_app(tmp_path)
+    waiting = tasks.queue_repo_task(app, "Tool-Repo", "make", {"count": 1}, ctx=CTX)
+    other = app.queue.submit("greet", ctx=CTX)
+    write_output(app, other.run_id, stdout=b"not the hub's to show")
+
+    # Act / Assert
+    for read in (tasks.repo_output_tail, tasks.repo_output_text):
+        with pytest.raises(OutputNotFoundError, match="has no stdout file"):
+            read(app, waiting, tasks.OutputStream.STDOUT)
+        with pytest.raises(OutputNotFoundError, match="isn't a repository task run"):
+            read(app, other, tasks.OutputStream.STDOUT)
+
+
+def test_repo_output_file_that_cant_be_opened_isnt_found(tmp_path: Path) -> None:
+    # Arrange: a folder in the file's place, which can't be opened as a file on any system
+    onboard_tool_repo(tmp_path)
+    app = make_app(tmp_path)
+    run = tasks.queue_repo_task(app, "Tool-Repo", "make", {"count": 1}, ctx=CTX)
+    (write_output(app, run.run_id) / "stdout.txt").mkdir()
+
+    # Act / Assert
+    with pytest.raises(OutputNotFoundError, match="stdout file can't be read"):
+        tasks.repo_output_tail(app, run, tasks.OutputStream.STDOUT)

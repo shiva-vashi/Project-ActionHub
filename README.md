@@ -20,7 +20,8 @@ writing events to a file. That agreement is the [task contract](docs/reference/t
 - **Runs tasks without a shell** in the repo's folder, maps exit codes through the manifest, and kills the whole
   process tree on cancel or timeout.
 - **Queues everything**: priorities, per-repo exclusive locks, retries and any number of workers sharing one queue.
-- **Shows live progress**: done/total, items and log lines, in the web UI, the console (`show RUN_ID`) and the API.
+- **Shows live progress**: done/total, items, log lines and the command's output, in the web UI, the console
+  (`show RUN_ID`, `output RUN_ID`) and the API.
 - **Three ways in**: web UI, console and a JSON HTTP API (token-protected; FastAPI docs at `/docs`).
 
 ```mermaid

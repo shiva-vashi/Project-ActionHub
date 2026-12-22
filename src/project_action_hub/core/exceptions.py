@@ -17,6 +17,11 @@ class RunNotFoundError(AppError):
     """No run has the given run ID."""
 
 
+class OutputNotFoundError(AppError):
+    """The run has no such output file: it isn't a repository task run, its command never started, or the file is
+    gone."""
+
+
 class InvalidRunStateError(AppError):
     """The run's status doesn't allow the change (cancelling a finished run, re-prioritising a running one)."""
 

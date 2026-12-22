@@ -44,6 +44,7 @@ from project_action_hub.core.tasking.locks import FileLock
 from project_action_hub.ops.repo_tasks.events import EventEntry, EventReader
 from project_action_hub.ops.repo_tasks.store import RepoRunProgress, RepoRunStore
 from project_action_hub.services.commands import Command, CommandRunner, is_path_variable
+from project_action_hub.services.files import read_tail
 from project_action_hub.services.repos import ContractValidator, ManifestSnapshot, safe_file_name
 
 RUN_ID_VARIABLE = "ACTIONHUB_RUN_ID"
@@ -51,6 +52,7 @@ EVENTS_FILE_VARIABLE = "ACTIONHUB_EVENTS_FILE"
 EVENTS_FILE, STDOUT_FILE, STDERR_FILE = "events.jsonl", "stdout.txt", "stderr.txt"
 OUTPUT_LIMIT = 64 * 1024  # characters of a prints_only task's output kept in the result
 STDERR_TAIL = 500  # characters of standard error quoted in a failed run's error
+STDERR_READ_BYTES = 64 * 1024  # how much of its end is read for that
 LOCK_POLL_SECONDS = 0.5
 CANCELLED, TIMEOUT = "cancelled", "timeout"
 SUCCEEDED, BUSY, FAILED = "succeeded", "busy", "failed"
@@ -316,10 +318,22 @@ def _ended(  # noqa: PLR0913, PLR0917 - everything the run's end is decided from
     if outcome == CANCELLED:
         raise TaskCancelledError(f"{what} exited with code {exit_code}: cancelled")
     message = f"{what} exited with code {exit_code} ({outcome})"
-    stderr = _read_text(command.stderr).strip()
+    stderr = _stderr_excerpt(command.stderr)
     if stderr:
-        message += f": {stderr[-STDERR_TAIL:]}"
+        message += f": {stderr}"
     raise RepoRunError(f"repo_{outcome}", message, retryable=outcome == BUSY)
+
+
+def _stderr_excerpt(path: Path) -> str:
+    """The last STDERR_TAIL characters of standard error, from the first line that starts in them if one does."""
+    try:
+        text = read_tail(path, max_lines=STDERR_READ_BYTES, max_bytes=STDERR_READ_BYTES).text.strip()
+    except FileNotFoundError:
+        return ""
+    if len(text) <= STDERR_TAIL:
+        return text
+    _, _, lines = text[-STDERR_TAIL - 1 :].partition("\n")  # one more: a line may start exactly at the limit
+    return lines.lstrip() or text[-STDERR_TAIL:]
 
 
 def _read_text(path: Path) -> str:
