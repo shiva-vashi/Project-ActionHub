@@ -22,7 +22,7 @@
   },
   "tasks": {
     "lock_enabled": true,
-    "max_concurrent": 1,
+    "max_concurrent": 2,
     "rate_limit_per_minute": 0,
     "max_attempts": 3,
     "retry_backoff_seconds": 30,

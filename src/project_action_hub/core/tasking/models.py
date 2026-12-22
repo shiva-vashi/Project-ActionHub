@@ -36,6 +36,7 @@ class RunRecord:
     priority: int
     status: RunStatus
     exclusive: bool
+    lock_key: str  # runs sharing a key never run at once; "": no lock
     dry_run: bool
     attempt: int
     max_attempts: int
@@ -68,6 +69,7 @@ class RunRecord:
             priority=row["priority"],
             status=RunStatus(row["status"]),
             exclusive=bool(row["exclusive"]),
+            lock_key=row["lock_key"],
             dry_run=bool(row["dry_run"]),
             attempt=row["attempt"],
             max_attempts=row["max_attempts"],

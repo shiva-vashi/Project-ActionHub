@@ -10,6 +10,7 @@ progress events as they arrive, and maps the exit code through the manifest's in
     failed, crashed, invalid_input  the run fails with error code repo_<outcome>
 
 An exclusive task first takes the repository's run lock, so two exclusive tasks of one repository never run together.
+The queue already keeps them apart with the run's lock key; the lock is the backstop, e.g. for a run queued without one.
 The run's timeout (tasks.timeout_seconds) and a cancel kill the command and every process it started. The command's
 process ID is kept in the run's pids file while it runs, so the worker can kill it too if it has to kill this process.
 

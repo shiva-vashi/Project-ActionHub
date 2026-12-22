@@ -15,7 +15,7 @@ from project_action_hub import tasks
 from project_action_hub.core.exceptions import RepoNotFoundError, UnknownTaskError
 from project_action_hub.core.logging import LogContext, shutdown_logging
 from project_action_hub.core.tasking import EXIT_BUSY, EXIT_OK, InvalidRequestError, RunStatus
-from project_action_hub.core.tasking.locks import release_all
+from project_action_hub.core.tasking.locks import FileLock, release_all
 
 CTX = LogContext.start("trk-tasks")
 
@@ -81,6 +81,42 @@ def test_run_here_slots_busy_leaves_the_run_queued(tmp_path: Path) -> None:
 
     # Assert
     assert (code, app.queue.get(run.run_id).status) == (EXIT_BUSY, RunStatus.QUEUED)
+
+
+def queue_make(app: tasks.App) -> str:
+    return tasks.queue_repo_task(app, "Tool-Repo", "make", {"count": 1}, ctx=CTX).run_id
+
+
+def test_run_here_busy_repository_leaves_the_run_queued(tmp_path: Path) -> None:
+    # Arrange: a live worker runs an exclusive task of the repository, and a slot is free
+    onboard_tool_repo(tmp_path)
+    app = make_app(tmp_path, max_concurrent=2)
+    app.engine.store.claim(queue_make(app), worker_id="w-live", host="h")
+    run_id = queue_make(app)
+
+    # Act
+    with FileLock(app.engine.locks.worker_lock_path("w-live")).hold(5):
+        code = tasks.run_here(app, run_id)
+
+    # Assert
+    record = app.queue.get(run_id)
+    assert (code, record.status, record.attempt) == (EXIT_BUSY, RunStatus.QUEUED, 0)
+
+
+def test_run_here_dead_run_of_the_repository_is_abandoned_not_busy(tmp_path: Path) -> None:
+    # Arrange: the run's process and its worker are gone, and no worker is running to notice
+    onboard_tool_repo(tmp_path)
+    app = make_app(tmp_path)
+    dead = queue_make(app)
+    app.engine.store.claim(dead, worker_id="w-dead", host="h")
+    run_id = queue_make(app)
+
+    # Act
+    code = tasks.run_here(app, run_id)
+
+    # Assert
+    assert (code, app.queue.get(run_id).status) == (EXIT_OK, RunStatus.SUCCEEDED)
+    assert app.queue.get(dead).error_code == "abandoned"
 
 
 def test_run_here_run_not_queued_is_busy(tmp_path: Path) -> None:
@@ -207,6 +243,19 @@ def test_queue_repo_task_queues_a_repo_task_run(tmp_path: Path) -> None:
     assert run.params == {"repo": "Tool-Repo", "task": "make", "inputs": {"count": 2}}
     assert (app.config.paths.metadata_dir / "manifests" / "Tool-Repo.json").is_file()
     assert tasks.repo_progress(app, run.run_id) is None  # not started
+
+
+def test_queue_repo_task_only_exclusive_tasks_get_the_repository_s_lock_key(tmp_path: Path) -> None:
+    # Arrange
+    onboard_tool_repo(tmp_path)
+    app = make_app(tmp_path)
+
+    # Act
+    exclusive = tasks.queue_repo_task(app, "Tool-Repo", "make", {"count": 2}, ctx=CTX)
+    shared = tasks.queue_repo_task(app, "Tool-Repo", "hello", ctx=CTX)
+
+    # Assert
+    assert (exclusive.lock_key, shared.lock_key) == ("repo:Tool-Repo", "")
 
 
 @pytest.mark.parametrize(

@@ -8,8 +8,9 @@ The job runs `uv run --no-sync python -m project_action_hub --env <Environment> 
 user, only while that user is logged on. To run it whether or not anyone is logged on, open the job in Task
 Scheduler afterwards and choose "Run whether user is logged on or not" (Windows asks for the password there).
 With `--now` the job's last result is the run's exit code (0 done, 1 failed or refused, 4 cancelled), or 3 when
-the lock slots were busy or a worker took the run first. After 3 the run isn't lost: a worker runs it, so keep one
-running (-Worker) and see how the run ended with the `runs` command.
+the lock slots were busy, another exclusive task of the repository was running, or a worker took the run first.
+After 3 the run isn't lost: a worker runs it, so keep one running (-Worker) and see how the run ended with the
+`runs` command.
 
 Use -WhatIf to see the job without registering it.
 

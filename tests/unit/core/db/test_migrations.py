@@ -66,7 +66,7 @@ def test_apply_migrations_core_creates_task_tables_once(tmp_path: Path) -> None:
         second = apply_migrations(conn, [CORE_MIGRATIONS], clock)
 
         # Assert
-        assert first == ["core/0001_task_runs.sql"]
+        assert first == ["core/0001_task_runs.sql", "core/0002_task_runs_lock_key.sql"]
         assert second == []
         assert {"task_runs", "task_steps", "schema_migrations"} <= tables(conn)
 
@@ -88,7 +88,10 @@ def test_apply_migrations_runs_files_in_version_order_per_source(tmp_path: Path)
         columns = [row[1] for row in conn.execute("PRAGMA table_info(items)")]
 
     # Assert
-    assert applied == ["core/0001_task_runs.sql", "feature/0001_items.sql", "feature/0002_add_column.sql"]
+    assert [name for name in applied if name.startswith("feature/")] == [
+        "feature/0001_items.sql",
+        "feature/0002_add_column.sql",
+    ]
     assert columns == ["id", "size"]
 
 

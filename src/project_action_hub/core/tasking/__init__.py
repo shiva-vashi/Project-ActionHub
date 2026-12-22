@@ -1,7 +1,13 @@
 """Task engine: the registry, the SQLite queue, lock slots, the run executor and the worker's dispatcher."""
 
 from project_action_hub.core.tasking.context import Step, TaskContext, run_steps
-from project_action_hub.core.tasking.dispatcher import Dispatcher, Launcher, RunProcess, SubprocessLauncher
+from project_action_hub.core.tasking.dispatcher import (
+    Dispatcher,
+    Launcher,
+    RunProcess,
+    SubprocessLauncher,
+    reconcile_orphans,
+)
 from project_action_hub.core.tasking.engine import Engine, open_engine
 from project_action_hub.core.tasking.executor import (
     EXIT_BUSY,
@@ -39,5 +45,6 @@ __all__ = [
     "TaskSpec",
     "execute_run",
     "open_engine",
+    "reconcile_orphans",
     "run_steps",
 ]

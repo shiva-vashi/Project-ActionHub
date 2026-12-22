@@ -226,7 +226,10 @@ def _see_through(app: tasks.App, run_id: str, *, now: bool, timeout: float | Non
     if now:
         code = tasks.run_here(app, run_id)
         if code == EXIT_BUSY:
-            typer.echo(f"{run_id}: the lock slots are busy; it stays queued for a worker")
+            typer.echo(
+                f"{run_id}: busy (no free lock slots, or another exclusive run of the repository is running);"
+                " it stays queued for a worker"
+            )
             return code
         record = app.engine.store.get(run_id)
     else:

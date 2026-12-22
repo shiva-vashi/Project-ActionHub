@@ -1,6 +1,6 @@
 ---
 title: Configuration
-last_updated: 2026-12-17
+last_updated: 2026-12-21
 ---
 
 # Configuration
@@ -103,7 +103,7 @@ How the worker runs queued tasks: see [Tasks](../operations/tasks.md).
 | Key | Default (`config.json`) | Meaning |
 |---|---|---|
 | `lock_enabled` | `true` | use lock slots; `false` starts every ready run at once |
-| `max_concurrent` | `1` | lock slots: runs that execute at once (an exclusive run takes all) |
+| `max_concurrent` | `2` | lock slots: runs that execute at once (an exclusive run takes all). Two `exclusive` tasks of one repository never run together, whatever this is |
 | `rate_limit_per_minute` | `0` | most runs started in any 60 seconds; `0` = no limit |
 | `max_attempts` | `3` | attempts for a retryable failure (a task can override it) |
 | `retry_backoff_seconds` | `30` | wait before the first retry; doubles each attempt |

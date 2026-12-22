@@ -1,13 +1,17 @@
 """Tests for RunStore: queue order, claiming, cancelling, finishing, retries, steps and pruning."""
 
+import threading
+from contextlib import closing
 from pathlib import Path
 
 import pytest
 
 from helpers.clock import FakeClock
 from helpers.engine import claim, make_engine, submit
+from project_action_hub.core.db import CORE_MIGRATIONS, MigrationSource, apply_migrations, connect
 from project_action_hub.core.exceptions import InvalidRunStateError, RunNotFoundError
-from project_action_hub.core.tasking import RunStatus, StepStatus
+from project_action_hub.core.tasking import Engine, RunStatus, StepStatus
+from project_action_hub.core.tasking.store import RunStore
 
 
 def test_enqueue_stores_a_queued_run_with_its_request(tmp_path: Path) -> None:
@@ -79,6 +83,145 @@ def test_claim_marks_running_once_and_counts_the_attempt(tmp_path: Path) -> None
     assert again is None
     assert engine.store.next_ready() is None
     assert [r.run_id for r in engine.store.running()] == [run.run_id]
+
+
+# Lock keys
+
+
+def submit_keyed(engine: Engine, key: str = "repo:a", *, priority: int = 0) -> str:
+    return submit(engine, "echo", {"text": key}, lock_key=key, priority=priority).run_id
+
+
+def next_id(engine: Engine) -> str | None:
+    run = engine.store.next_ready()
+    return run.run_id if run else None
+
+
+def test_next_ready_skips_runs_whose_lock_key_a_running_run_holds(tmp_path: Path) -> None:
+    # Arrange
+    engine = make_engine(tmp_path)
+    holder = submit_keyed(engine)
+    blocked = submit_keyed(engine, priority=9)
+    other_key = submit_keyed(engine, "repo:b", priority=5)
+    no_key = submit_keyed(engine, "")
+    engine.store.claim(holder, worker_id="w1", host="h")
+
+    # Act
+    started = []
+    while (run_id := next_id(engine)) is not None:
+        started.append(run_id)
+        engine.store.claim(run_id, worker_id="w1", host="h")
+
+    # Assert: the blocked run was passed, and can't be claimed by its ID either
+    assert started == [other_key, no_key]
+    assert engine.store.claim(blocked, worker_id="w2", host="h") is None
+    assert engine.store.get(blocked).status is RunStatus.QUEUED
+
+
+def test_runs_of_one_lock_key_start_by_priority_then_age(tmp_path: Path) -> None:
+    # Arrange
+    engine = make_engine(tmp_path)
+    runs = [submit_keyed(engine, priority=priority) for priority in (0, 0, 5)]
+
+    # Act
+    started = []
+    while (run_id := next_id(engine)) is not None:
+        started.append(run_id)
+        engine.store.claim(run_id, worker_id="w1", host="h")
+        engine.store.finish(run_id, RunStatus.SUCCEEDED)
+
+    # Assert
+    assert started == [runs[2], runs[0], runs[1]]
+
+
+@pytest.mark.parametrize("end", ["finish", "requeue", "release_claim"])
+def test_a_lock_key_is_free_once_its_run_stops_running(tmp_path: Path, end: str) -> None:
+    # Arrange
+    engine = make_engine(tmp_path)
+    holder, waiting = submit_keyed(engine), submit_keyed(engine)
+    engine.store.claim(holder, worker_id="w1", host="h")
+
+    # Act
+    if end == "finish":
+        engine.store.finish(holder, RunStatus.FAILED)
+    elif end == "requeue":
+        engine.store.requeue(holder, delay_seconds=30, error_code="timeout", error_message="slow")
+    else:
+        engine.store.release_claim(holder)
+
+    # Assert: another run can take the key, which the first one still needs if it runs again
+    assert engine.store.claim(waiting, worker_id="w2", host="h") is not None
+    assert engine.store.get(holder).lock_key == "repo:a"
+    assert engine.store.claim(holder, worker_id="w1", host="h") is None
+
+
+def test_request_cancel_running_run_keeps_its_lock_key(tmp_path: Path) -> None:
+    # Arrange
+    engine = make_engine(tmp_path)
+    holder, waiting = submit_keyed(engine), submit_keyed(engine)
+    engine.store.claim(holder, worker_id="w1", host="h")
+
+    # Act
+    engine.store.request_cancel(holder)
+
+    # Assert
+    assert engine.store.claim(waiting, worker_id="w2", host="h") is None
+
+
+def test_claim_two_workers_racing_for_one_lock_key_only_one_wins(tmp_path: Path) -> None:
+    # Arrange: each worker goes for its own run of the same key
+    engine = make_engine(tmp_path)
+
+    for _ in range(10):
+        runs = [submit_keyed(engine), submit_keyed(engine)]
+        start = threading.Barrier(2)
+        won: list[str] = []
+
+        def race(run_id: str, start: threading.Barrier = start, won: list[str] = won) -> None:
+            start.wait()
+            if engine.store.claim(run_id, worker_id=run_id, host="h") is not None:
+                won.append(run_id)
+
+        threads = [threading.Thread(target=race, args=(run_id,)) for run_id in runs]
+
+        # Act
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+
+        # Assert
+        assert len(won) == 1
+        for run_id in runs:
+            engine.store.claim(run_id, worker_id="w", host="h")
+            engine.store.finish(run_id, RunStatus.SUCCEEDED)
+
+
+def test_initialize_upgrades_a_database_whose_queued_run_has_no_lock_key(tmp_path: Path) -> None:
+    # Arrange: a database from before lock keys, with one queued run
+    first = tmp_path / "old" / "0001_task_runs.sql"
+    first.parent.mkdir()
+    first.write_text(CORE_MIGRATIONS.folder.joinpath(first.name).read_text(encoding="utf-8"), encoding="utf-8")
+    clock = FakeClock()
+    with closing(connect(tmp_path / "app.db")) as conn:
+        apply_migrations(conn, [MigrationSource(CORE_MIGRATIONS.name, first.parent)], clock)
+        conn.execute(
+            "INSERT INTO task_runs (run_id, task, params, tracking_id, status, max_attempts, created_at)"
+            " VALUES ('run-old', 'repo-task', '{}', 'trk', 'queued', 3, '2026-12-12T10:00:00.000+00:00')"
+        )
+    store = RunStore(tmp_path / "app.db", clock)
+
+    # Act
+    applied = store.initialize(tmp_path / "migrate.lock")
+    claimed = store.claim("run-old", worker_id="w1", host="h")
+
+    # Assert
+    assert applied == ["core/0002_task_runs_lock_key.sql"]
+    assert claimed is not None
+    assert (claimed.status, claimed.lock_key) == (RunStatus.RUNNING, "")
+
+
+# Changing runs
 
 
 def test_release_claim_returns_run_to_queue_without_counting(tmp_path: Path) -> None:

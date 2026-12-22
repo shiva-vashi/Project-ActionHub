@@ -40,9 +40,11 @@ class TaskQueue:
         priority: int | None = None,
         dry_run: bool = False,
         source: str = "",
+        lock_key: str = "",
         allow_internal: bool = False,
     ) -> RunRecord:
-        """Queue one run of `task`. Raises UnknownTaskError or InvalidRequestError; nothing is stored then."""
+        """Queue one run of `task`. Raises UnknownTaskError or InvalidRequestError; nothing is stored then.
+        Runs with the same `lock_key` never run at once."""
         spec = self.engine.registry.get(task)
         if spec.internal and not allow_internal:
             raise InvalidRequestError(f"{spec.name} can't be queued by name: {spec.help}")
@@ -58,6 +60,7 @@ class TaskQueue:
             source=source,
             priority=spec.priority if priority is None else priority,
             exclusive=spec.exclusive,
+            lock_key=lock_key,
             dry_run=dry_run,
         )
         ctx.child(run_id=record.run_id, task=spec.name, scope=record.scope).info(

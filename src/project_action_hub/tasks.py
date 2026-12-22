@@ -43,6 +43,7 @@ from project_action_hub.core.tasking import (
     TaskRegistry,
     execute_run,
     open_engine,
+    reconcile_orphans,
 )
 from project_action_hub.core.tasking.locks import FileLock
 from project_action_hub.ops import repo_tasks
@@ -157,7 +158,8 @@ def queue_repo_task(  # noqa: PLR0913 - one keyword per request option
     source: str = "",
 ) -> RunRecord:
     """Queue a run of the onboarded repository `repo`'s task `task`. Raises RepoNotFoundError, UnknownTaskError or
-    InvalidRequestError; nothing is stored then."""
+    InvalidRequestError; nothing is stored then. Runs of the repository's exclusive tasks share a lock key, so a
+    queued one takes no slot while another is running."""
     entry = app.repos.get(repo)
     if entry.manifest is None:
         raise InvalidRequestError(f"{repo}'s manifest can't be used: {'; '.join(entry.problems)}")
@@ -170,7 +172,14 @@ def queue_repo_task(  # noqa: PLR0913 - one keyword per request option
     contract.build_argv(entry.manifest, task, values, dry_run=dry_run)
     params = {"repo": repo, "task": task, "inputs": values}
     return app.queue.submit(
-        REPO_TASK, params, ctx=ctx, priority=priority, dry_run=dry_run, source=source, allow_internal=True
+        REPO_TASK,
+        params,
+        ctx=ctx,
+        priority=priority,
+        dry_run=dry_run,
+        source=source,
+        lock_key=f"repo:{repo}" if spec.exclusive else "",
+        allow_internal=True,
     )
 
 
@@ -180,11 +189,13 @@ def repo_progress(app: App, run_id: str, *, log_limit: int | None = None) -> Rep
 
 
 def run_here(app: App, run_id: str) -> int:
-    """Run a queued run in this process now, taking its lock slots here. When the slots are taken, the run goes
-    back to the queue for a worker and EXIT_BUSY is returned."""
+    """Run a queued run in this process now, taking its lock slots here. When the slots are taken, or
+    a running run holds its lock key, the run stays queued for a worker and EXIT_BUSY is returned."""
     worker_id = f"console-{socket.gethostname()}-{os.getpid()}-{uuid.uuid4().hex[:6]}"
     # Holding a worker lock tells every dispatcher this run has a live owner, so none records it as abandoned.
     with FileLock(app.engine.locks.worker_lock_path(worker_id)).hold(WORKER_LOCK_WAIT_SECONDS):
+        # With no worker running, nothing else frees the lock key of a run that died.
+        reconcile_orphans(app.engine, LogContext.start(), worker_id=worker_id)
         if app.engine.store.claim(run_id, worker_id=worker_id, host=socket.gethostname()) is None:
             return EXIT_BUSY
         return execute_run(app.engine, run_id, hold_slots=True)

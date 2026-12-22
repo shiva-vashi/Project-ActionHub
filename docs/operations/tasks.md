@@ -1,6 +1,6 @@
 ---
 title: Tasks
-last_updated: 2026-12-17
+last_updated: 2026-12-21
 ---
 
 # Tasks
@@ -15,7 +15,7 @@ kept in SQLite (`<metadata_dir>/app.db`), so the queue and the history survive r
 
 | Status | Meaning |
 |---|---|
-| `queued` | waiting for a slot (or for its retry time, `not_before`) |
+| `queued` | waiting for a slot, for its lock key, or for its retry time (`not_before`) |
 | `running` | claimed by a worker; its process is executing it |
 | `succeeded` | the task returned; its return value is the run's `result` |
 | `failed` | the task raised a non-retryable error, ran out of attempts, timed out on its last attempt, or was abandoned |
@@ -31,8 +31,12 @@ kept in SQLite (`<metadata_dir>/app.db`), so the queue and the history survive r
   **exclusive** task takes all of them, so nothing runs beside it.
 - When the next run can't get its slots, the runs behind it **wait too** (head-of-line blocking): an exclusive run
   is never starved by a stream of small ones.
+- Runs with the same **lock key** never run at once. A queued run whose key a running run holds isn't claimed: it
+  takes no slot, and the runs behind it **pass it**. Runs of one key start in the usual order. A run holds its key
+  only while it is `running`, so a retry waiting for its time leaves the key free. Repository tasks use this
+  ([Repository tasks](#repository-tasks)).
 - `tasks.rate_limit_per_minute` (0 = no limit) caps how many runs start in any 60 seconds.
-- `tasks.lock_enabled: false` turns the slots off: every ready run starts at once.
+- `tasks.lock_enabled: false` turns the slots off: every ready run starts at once. Lock keys still apply.
 
 ## Locks
 
@@ -98,7 +102,9 @@ keep running.
 - A child that exits without recording a result (killed, `os._exit`, a crash in the interpreter) is recorded
   `failed` with error code `abandoned`.
 - When a worker dies, its running runs are **orphans**. The next worker checks each one: if the run's process is
-  still alive (its run lock is held) the run keeps its slot until it ends; if not, it is recorded `abandoned`.
+  still alive (its run lock is held) the run keeps its slot and its lock key until it ends; if not, it is recorded
+  `abandoned`. A `--now` run checks for orphans before it starts too, so a dead run doesn't keep its lock key when no
+  worker is running.
 
 ## Housekeeping
 
@@ -113,7 +119,7 @@ Every hour the worker removes:
 
 | Table | One row per |
 |---|---|
-| `task_runs` | run: task, params, scope, tracking ID, priority, status, attempt, times, worker, PID, exit code, error, result |
+| `task_runs` | run: task, params, scope, tracking ID, priority, lock key, status, attempt, times, worker, PID, exit code, error, result |
 | `task_steps` | step of an attempt: name, status, start and finish times, error |
 | `repo_runs` | repository task run (latest attempt): repository, task, command line, done and total, reported outcome, exit code, outcome |
 | `repo_run_items` | item a repository task run worked on: name, status, times, error |
@@ -134,8 +140,11 @@ repository's manifest first. `repo-task` is internal: `tasks` and the API's `GET
 it by name is refused. They follow the statuses, slots, retries and
 cancelling above, with these differences:
 
-- A repository task takes one slot. Its manifest's `exclusive` takes the repository's run lock instead
-  (`locks/repos/<repo>.lock`): the run waits for it, checking for a cancel and its timeout meanwhile.
+- A repository task takes one slot. Runs of the repository's `exclusive` tasks share a lock key, `repo:<name>`: while
+  one runs, the others stay queued and other repositories' runs pass them.
+- As a backstop, an `exclusive` task's run also takes the repository's run lock (`locks/repos/<repo>.lock`). It waits
+  for that lock only when the lock key didn't keep the runs apart, such as for a run queued before lock keys existed,
+  and checks for a cancel and its timeout meanwhile.
 - `repo-task` turns the worker's own timeout off: the run enforces `tasks.timeout_seconds` itself, so it can kill the
   repository's command and every process it started before it ends. A cancel is seen within a fraction of a second
   and stops the command the same way.

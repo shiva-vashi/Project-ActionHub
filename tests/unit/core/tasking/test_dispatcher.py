@@ -127,6 +127,100 @@ def test_tick_exclusive_run_blocks_the_runs_behind_it(tmp_path: Path) -> None:
     assert launcher.launched == [first.run_id, big.run_id]
 
 
+def test_tick_runs_waiting_for_a_lock_key_take_no_slot_and_are_passed(tmp_path: Path) -> None:
+    # Arrange: three runs of one key, then a run of another, on two slots
+    clock = FakeClock()
+    engine = make_engine(tmp_path, clock=clock, max_concurrent=2)
+    launcher = FakeLauncher(engine, mode="hang")
+    first, second, third = (submit(engine, "echo", {"text": "a"}, lock_key="a", priority=5) for _ in range(3))
+    other = submit(engine, "echo", {"text": "b"}, lock_key="b")
+    worker = dispatcher(engine, launcher, clock)
+
+    # Act
+    worker.tick()
+
+    # Assert: the next run of the key starts only when the first has ended
+    assert launcher.launched == [first.run_id, other.run_id]
+    engine.store.finish(first.run_id, RunStatus.SUCCEEDED)
+    launcher.processes[first.run_id].code = 0
+    worker.tick()
+    assert launcher.launched == [first.run_id, other.run_id, second.run_id]
+    assert engine.store.get(third.run_id).status is RunStatus.QUEUED
+
+
+def test_tick_exclusive_run_behind_a_blocked_lock_key_still_isnt_starved(tmp_path: Path) -> None:
+    # Arrange: `big` needs both slots; the run of the held key ahead of it is passed, the small run behind it waits
+    clock = FakeClock()
+    engine = make_engine(tmp_path, clock=clock, max_concurrent=2)
+    launcher = FakeLauncher(engine, mode="hang")
+    holder = submit(engine, "echo", {"text": "a"}, lock_key="a", priority=9)
+    blocked = submit(engine, "echo", {"text": "a"}, lock_key="a", priority=4)
+    big = submit(engine, "big", priority=5)
+    submit(engine, "echo", {"text": "after"}, priority=0)
+    worker = dispatcher(engine, launcher, clock)
+
+    # Act
+    worker.tick()
+
+    # Assert
+    assert launcher.launched == [holder.run_id]
+    engine.store.finish(holder.run_id, RunStatus.SUCCEEDED)
+    launcher.processes[holder.run_id].code = 0
+    worker.tick()
+    assert launcher.launched == [holder.run_id, big.run_id]
+    assert engine.store.get(blocked.run_id).status is RunStatus.QUEUED
+
+
+def test_two_workers_never_run_one_lock_key_twice(tmp_path: Path) -> None:
+    # Arrange: free slots for both runs, and both workers looking at the same time
+    clock = FakeClock()
+    engine = make_engine(tmp_path, clock=clock, max_concurrent=4)
+    runs = [submit(engine, "echo", {"text": "a"}, lock_key="a") for _ in range(2)]
+    launchers = [FakeLauncher(engine, mode="hang") for _ in range(2)]
+    workers = [dispatcher(engine, launcher, clock, f"w-{n}") for n, launcher in enumerate(launchers)]
+    for worker in workers:
+        worker.start()
+    start = threading.Barrier(2)
+
+    def tick(worker: Dispatcher) -> None:
+        start.wait()
+        worker.tick()
+
+    threads = [threading.Thread(target=tick, args=(worker,)) for worker in workers]
+
+    # Act
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    for worker in workers:
+        worker.stop()
+
+    # Assert
+    assert launchers[0].launched + launchers[1].launched == [runs[0].run_id]
+    assert engine.store.get(runs[1].run_id).status is RunStatus.QUEUED
+
+
+@pytest.mark.parametrize("alive", [True, False], ids=["live_orphan", "dead_orphan"])
+def test_tick_an_orphan_holds_its_lock_key_while_its_process_lives(tmp_path: Path, alive: bool) -> None:
+    # Arrange
+    clock = FakeClock()
+    engine = make_engine(tmp_path, clock=clock, max_concurrent=2)
+    orphan = claim(engine, submit(engine, "echo", {"text": "a"}, lock_key="a"), worker_id="w-dead")
+    run_lock = FileLock(engine.locks.run_lock_path(orphan.run_id))
+    if alive:
+        run_lock.try_acquire()
+    waiting = submit(engine, "echo", {"text": "b"}, lock_key="a")
+    launcher = FakeLauncher(engine, mode="hang")
+
+    # Act
+    dispatcher(engine, launcher, clock).tick()
+    run_lock.release()
+
+    # Assert
+    assert launcher.launched == ([] if alive else [waiting.run_id])
+
+
 def test_tick_lock_disabled_starts_every_ready_run(tmp_path: Path) -> None:
     # Arrange
     clock = FakeClock()

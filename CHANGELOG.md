@@ -78,6 +78,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   their files ([Configuration](docs/reference/configuration.md#paths)), and the full run sequence in
   [Task contract](docs/reference/task-contract.md#how-a-run-works).
 
+- `tasks.max_concurrent` is `2` (was `1`), so two repositories' tasks can run at once
+  ([Configuration](docs/reference/configuration.md#tasks)).
+
 ### Removed
 
 - The template's `word-count` example task, with its `ops/reports/` feature and `utilities/text.py`: ActionHub's
@@ -105,3 +108,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   the command, unless it's already set ([Task contract](docs/reference/task-contract.md#the-commands-environment)).
 - `scripts/register-scheduled-task.ps1` quotes `-Params` values that hold backslashes before a quote or at the end, such
   as `folder=D:\My Files\`, so they reach the task unchanged ([Running the app](docs/operations/running.md#scripts)).
+- One repository's long run no longer holds up the others: a queued run of an `exclusive` task isn't claimed, and takes
+  no lock slot, while another `exclusive` task of the same repository runs, and the runs behind it pass it. Before, it
+  took a slot and waited there. Runs have a new `lock_key` (migration `0002_task_runs_lock_key.sql`, applied at
+  startup), and `run-repo ... --now` for a busy repository exits `3` with the run left queued. Restart running
+  workers after the upgrade ([Tasks](docs/operations/tasks.md#order-and-slots)).

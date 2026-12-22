@@ -2,7 +2,7 @@
 
 The worker starts a process per run that calls this; a console command can also call it directly (hold_slots=True),
 taking the lock slots itself. Exit codes: 0 succeeded, 1 failed, 2 crashed (a bug in the engine), 3 busy (the run or
-its slots were taken), 4 cancelled.
+its slots were taken; for a console command, also its lock key), 4 cancelled.
 """
 
 import os

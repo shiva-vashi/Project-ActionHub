@@ -9,7 +9,8 @@ each holds a worker lock while it lives. If a worker dies, its runs are orphans:
 lock is held) they keep a slot reserved; once it's gone too, any worker records them as abandoned.
 
 A run that can't start because there aren't enough free slots blocks the runs behind it: an exclusive run
-isn't starved by a stream of smaller ones.
+isn't starved by a stream of smaller ones. A run whose lock key a running run holds doesn't block them: it takes no
+slot, and the runs behind it pass it until the key is free.
 """
 
 import os
@@ -18,7 +19,7 @@ import subprocess
 import threading
 import time
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Container, Sequence
 from dataclasses import dataclass, field
 from datetime import timedelta
 from pathlib import Path
@@ -190,28 +191,9 @@ class Dispatcher:
 
     def _reconcile(self) -> int:
         """Record orphans whose process is gone as abandoned; return the slots live orphans still need."""
-        reserved = 0
-        locks = self.engine.locks
-        for run in self.engine.store.running():
-            if run.run_id in self.children or not run.worker_id or run.worker_id == self.worker_id:
-                continue
-            if is_locked(locks.worker_lock_path(run.worker_id)):
-                continue  # its worker is alive and looks after it
-            if is_locked(locks.run_lock_path(run.run_id)):
-                reserved += locks.slot_count if run.exclusive else 1
-                continue
-            if self.engine.store.finish(
-                run.run_id,
-                RunStatus.FAILED,
-                error_code=ErrorCode.ABANDONED,
-                error_message=f"Worker {run.worker_id} and the run's process stopped before it finished",
-            ):
-                self.log.child(run_id=run.run_id, task=run.task, tracking_id=run.tracking_id).error(
-                    f"{run.task}: abandoned by stopped worker {run.worker_id}",
-                    "task.abandoned",
-                    code=ErrorCode.ABANDONED,
-                )
-        return reserved
+        slots = self.engine.locks.slot_count
+        orphans = reconcile_orphans(self.engine, self.log, worker_id=self.worker_id, ignore=self.children)
+        return sum(slots if run.exclusive else 1 for run in orphans)
 
     def _start_ready(self, reserved: int) -> None:
         settings = self.engine.config.settings.tasks
@@ -231,7 +213,7 @@ class Dispatcher:
             claimed = store.claim(run.run_id, worker_id=self.worker_id, host=self.host)
             if claimed is None:
                 release_all(slots)
-                continue  # another worker took it
+                continue  # another worker took it, or its lock key
             self._launch(claimed, slots)
 
     def _launch(self, run: RunRecord, slots: list[FileLock]) -> None:
@@ -291,6 +273,34 @@ class Dispatcher:
                 path.unlink(missing_ok=True)
                 removed += 1
         return removed
+
+
+def reconcile_orphans(
+    engine: Engine, log: LogContext, *, worker_id: str, ignore: Container[str] = ()
+) -> list[RunRecord]:
+    """Record every running run whose worker and process are both gone as abandoned, which frees its lock key; return
+    the orphans whose process still runs. Skips `worker_id`'s own runs and the run IDs in `ignore`."""
+    live: list[RunRecord] = []
+    for run in engine.store.running():
+        if run.run_id in ignore or not run.worker_id or run.worker_id == worker_id:
+            continue
+        if is_locked(engine.locks.worker_lock_path(run.worker_id)):
+            continue  # its worker is alive and looks after it
+        if is_locked(engine.locks.run_lock_path(run.run_id)):
+            live.append(run)
+            continue
+        if engine.store.finish(
+            run.run_id,
+            RunStatus.FAILED,
+            error_code=ErrorCode.ABANDONED,
+            error_message=f"Worker {run.worker_id} and the run's process stopped before it finished",
+        ):
+            log.child(run_id=run.run_id, task=run.task, tracking_id=run.tracking_id).error(
+                f"{run.task}: abandoned by stopped worker {run.worker_id}",
+                "task.abandoned",
+                code=ErrorCode.ABANDONED,
+            )
+    return live
 
 
 def remove_older(folder: Path, before: float, patterns: Sequence[str], *, skip_locked: bool = False) -> int:

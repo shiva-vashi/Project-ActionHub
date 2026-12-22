@@ -27,11 +27,11 @@ Control blocks the `.venv\Scripts\project-action-hub.exe` launcher, use `uv run 
 | `tasks` | list the tasks, their inputs and options |
 | `repos [--json]` | list the onboarded repositories and their tasks; a repository whose manifest can't be used shows its problems, and the command exits `1` |
 | `run TASK [-p key=value ...] [--params JSON] [--scope S ...] [--priority N] [--dry-run]` | queue a run (one per `--scope`); a `-p` value is JSON when it parses, else text |
-| `run TASK ... --now` | queue it and run it in this process now, taking the lock slots here; if they're busy the run stays queued for a worker |
+| `run TASK ... --now` | queue it and run it in this process now, taking the lock slots here; if they're busy, or another run holds its [lock key](tasks.md#order-and-slots), the run stays queued for a worker |
 | `run TASK ... --wait [--timeout S]` | queue it and wait for a worker to finish it |
 | `run-repo REPO TASK [-p key=value ...] [--params JSON] [--priority N] [--dry-run] [--now \| --wait [--timeout S]]` | queue a run of an onboarded repository's task (see [Task contract](../reference/task-contract.md#running-a-repository-task)); `--now` and `--wait` work as for `run`, and also print how far it got |
 | `runs [--status S] [--task T] [--limit N] [--json]` | recent runs, newest first |
-| `queue [--json]` | running runs, then queued runs in start order |
+| `queue [--json]` | running runs, then queued runs by priority and age |
 | `show RUN_ID [--json]` | one run, its inputs, result and steps; for a repository task, also its command line (quoted as this platform's shell reads it: Windows rules on Windows), progress, items and latest 20 log lines (`--json`: every line, under `progress`) |
 | `cancel RUN_ID` | cancel a queued run; ask a running one to stop at its next step |
 | `priority RUN_ID N` | change a queued run's priority |
@@ -47,7 +47,7 @@ Control blocks the `.venv\Scripts\project-action-hub.exe` launcher, use `uv run 
 | `0` | done; with `--now` / `--wait`, the run succeeded |
 | `1` | the run failed, or the command was refused (one `Error:` line on stderr) |
 | `2` | bad options or arguments |
-| `3` | busy: the slots were taken (`--now`) or the run hadn't finished (`--wait --timeout`) |
+| `3` | busy: the slots were taken or another `exclusive` task of the repository was running (`--now`), or the run hadn't finished (`--wait --timeout`) |
 | `4` | the run was cancelled |
 
 ## Worker
@@ -66,9 +66,10 @@ Queue the run from the scheduler and let the worker run it, or run it in place:
 With `--now` the exit code is the run's, so the scheduler sees failures. On Windows,
 `scripts/register-scheduled-task.ps1` sets up the Task Scheduler job ([Scripts](#scripts)).
 
-Exit code `3` means the job didn't run the task itself: the lock slots were busy, or a worker took the run first.
+Exit code `3` means the job didn't run the task itself: the lock slots were busy, another `exclusive` task of the
+repository was running, or a worker took the run first.
 The run isn't lost, so don't make the scheduler retry on `3`: each retry queues another run. Keep a worker running
-to pick such runs up; without one they stay queued, one more each time the slots are busy. The scheduler doesn't see
+to pick such runs up; without one they stay queued, one more each time the job is busy. The scheduler doesn't see
 how a run left to a worker ends, so check it with `runs` or on the web UI's **Runs** page.
 
 ## API

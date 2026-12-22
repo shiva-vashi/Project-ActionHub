@@ -21,6 +21,11 @@ from project_action_hub.core.tasking.models import RunRecord, RunStatus, StepRec
 
 MIGRATE_LOCK_TIMEOUT = 30.0
 READY = "status = 'queued' AND (not_before IS NULL OR not_before <= ?)"
+# No running run holds this run's lock key.
+LOCK_FREE = (
+    "(task_runs.lock_key = '' OR NOT EXISTS (SELECT 1 FROM task_runs AS holder"
+    " WHERE holder.status = 'running' AND holder.lock_key = task_runs.lock_key))"
+)
 DISPATCH_ORDER = "priority DESC, created_at, rowid"
 
 
@@ -56,12 +61,13 @@ class RunStore:
         source: str = "",
         priority: int = 0,
         exclusive: bool = False,
+        lock_key: str = "",
         dry_run: bool = False,
     ) -> RunRecord:
         with self._connect() as conn:
             conn.execute(
                 "INSERT INTO task_runs (run_id, task, params, scope, tracking_id, source, priority, status, exclusive,"
-                " dry_run, max_attempts, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " lock_key, dry_run, max_attempts, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     run_id,
                     task,
@@ -72,6 +78,7 @@ class RunStore:
                     priority,
                     RunStatus.QUEUED,
                     int(exclusive),
+                    lock_key,
                     int(dry_run),
                     max_attempts,
                     self._now(),
@@ -106,7 +113,8 @@ class RunStore:
         return [RunRecord.from_row(row) for row in rows]
 
     def queue(self) -> list[RunRecord]:
-        """Queued runs in the order they'll start (retries waiting for their time included)."""
+        """Queued runs by priority, then age: the order they start in, except those waiting for a retry time or their
+        lock key, which later runs pass."""
         with self._connect() as conn:
             rows = conn.execute(
                 f"SELECT * FROM task_runs WHERE status = 'queued' ORDER BY {DISPATCH_ORDER}"  # noqa: S608 - constant
@@ -155,21 +163,22 @@ class RunStore:
     # Dispatching
 
     def next_ready(self) -> RunRecord | None:
-        """The queued run that should start next, if any is ready."""
+        """The queued run that should start next, if any is ready: its retry time has come and its lock key is free."""
         with self._connect() as conn:
             row = conn.execute(
-                f"SELECT * FROM task_runs WHERE {READY} ORDER BY {DISPATCH_ORDER} LIMIT 1",  # noqa: S608 - constants
+                f"SELECT * FROM task_runs WHERE {READY} AND {LOCK_FREE} ORDER BY {DISPATCH_ORDER} LIMIT 1",  # noqa: S608 - constants
                 (self._now(),),
             ).fetchone()
         return RunRecord.from_row(row) if row else None
 
     def claim(self, run_id: str, *, worker_id: str, host: str) -> RunRecord | None:
-        """Mark a queued run running for `worker_id`: the next attempt. None when another worker claimed it first."""
+        """Mark a queued run running for `worker_id`: the next attempt. None when another worker claimed it
+        first, or a running run holds its lock key: one statement checks and claims, so two runs never share a key."""
         with self._connect() as conn:
             rows = conn.execute(
-                "UPDATE task_runs SET status = 'running', attempt = attempt + 1, started_at = ?, finished_at = NULL,"
+                "UPDATE task_runs SET status = 'running', attempt = attempt + 1, started_at = ?, finished_at = NULL,"  # noqa: S608 - constants
                 " worker_id = ?, host = ?, pid = NULL, not_before = NULL WHERE run_id = ? AND status = 'queued'"
-                " RETURNING *",
+                f" AND {LOCK_FREE} RETURNING *",
                 (self._now(), worker_id, host, run_id),
             ).fetchall()
         return RunRecord.from_row(rows[0]) if rows else None

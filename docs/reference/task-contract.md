@@ -41,9 +41,12 @@ sequenceDiagram
     Hub->>Repo: On reload, read task-manifest.json
     Hub->>Hub: Check it against the official schema and save a copy
     Hub->>Hub: On queue, check the inputs against the task's schema
+    opt exclusive task
+        Hub->>Hub: Keep it queued while another exclusive task of the repository runs
+    end
     Hub->>Hub: On run, build the command line from the copy
     opt exclusive task
-        Hub->>Hub: Wait for the repository's run lock
+        Hub->>Hub: Take the repository's run lock
     end
     Hub->>+CLI: Start it in invoke.cwd, without a shell, with ACTIONHUB_RUN_ID and ACTIONHUB_EVENTS_FILE
     loop while it runs
@@ -116,7 +119,7 @@ Each task has these fields:
 | `argv` | Yes | The arguments that select the task, with placeholders |
 | `inputs` | Yes | A JSON Schema object: `properties`, `required` and optional `x-rules` |
 | `category` | No | A group to show the task under |
-| `exclusive` | No | The task takes the app's run lock |
+| `exclusive` | No | The task takes the app's run lock: ActionHub never runs two exclusive tasks of the app at once |
 | `supports_dry_run` | No | The task honours `invoke.dry_run_args` |
 | `prints_only` | No | The task prints an answer and exits, with no progress events |
 
@@ -237,10 +240,13 @@ Queue a run with `project-action-hub run-repo REPO TASK -p key=value ...` (see
 is usable, the task exists, the inputs fit the task's `inputs` schema (types, enums, ranges) and `build_argv`, and a
 dry run is asked only of a task with `supports_dry_run`.
 
+A run of an `exclusive` task stays queued, without taking a lock slot, while another `exclusive` task of the same
+repository is running; other repositories' runs pass it ([Tasks](../operations/tasks.md#order-and-slots)).
+
 A worker then runs it in its own process:
 
 1. It reads the repository's manifest copy and builds the command line with `validate.py`'s `build_argv`.
-2. For an `exclusive` task, it waits for the repository's run lock.
+2. For an `exclusive` task, it takes the repository's run lock: a backstop, normally free by then.
 3. It starts the command in `invoke.cwd` (which must stay inside the repository), never through a shell. The command
    gets [its own environment](#the-commands-environment). Its output goes to `stdout.txt` and `stderr.txt`, and its
    events to `events.jsonl`, all in the run's output folder (`<output_dir>/<run_id>/`).

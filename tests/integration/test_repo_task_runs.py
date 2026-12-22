@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 from helpers.app import make_app
-from helpers.repos import onboard_tool_repo, tool_manifest, write_repo
+from helpers.repos import onboard_tool_repo, repo_entry, tool_manifest, write_contract_dir, write_repo, write_tool_repo
 from project_action_hub import tasks
 from project_action_hub.core.logging import LogContext
 from project_action_hub.core.tasking import Dispatcher, RunStatus, SubprocessLauncher
@@ -74,6 +74,31 @@ def test_worker_runs_a_repo_task_and_records_its_progress(tmp_path: Path) -> Non
     assert progress.argv[-1] == "--dry-run"
     assert [log.message for log in progress.logs] == ["dry_run=True"]
     assert (app.config.paths.output_dir / run.run_id / "events.jsonl").is_file()
+
+
+def test_a_busy_repository_doesnt_hold_up_another_repository(tmp_path: Path) -> None:
+    # Arrange: on two slots, a long run of Busy-Repo, a second one behind it, then a run of Other-Repo
+    names = ("Busy-Repo", "Other-Repo")
+    write_contract_dir(
+        tmp_path / "contract", [repo_entry(write_tool_repo(tmp_path / "repos" / name, name), name) for name in names]
+    )
+    app = make_app(tmp_path, poll_seconds=0.05, max_concurrent=2)
+    long = tasks.queue_repo_task(app, "Busy-Repo", "make", {"count": 1, "sleep": 60}, ctx=CTX)
+    waiting = tasks.queue_repo_task(app, "Busy-Repo", "make", {"count": 1}, ctx=CTX)
+    other = tasks.queue_repo_task(app, "Other-Repo", "make", {"count": 1}, ctx=CTX)
+    worker = worker_for(app)
+
+    # Act
+    wait_until(lambda: app.queue.get(other.run_id).finished, worker)
+    meanwhile = [app.queue.get(run.run_id).status for run in (long, waiting, other)]
+    app.queue.cancel(long.run_id, ctx=CTX)
+    wait_until(lambda: app.queue.get(waiting.run_id).finished, worker)
+    worker.stop()
+
+    # Assert
+    assert meanwhile == [RunStatus.RUNNING, RunStatus.QUEUED, RunStatus.SUCCEEDED]
+    assert app.queue.get(long.run_id).status is RunStatus.CANCELLED
+    assert app.queue.get(waiting.run_id).status is RunStatus.SUCCEEDED
 
 
 def test_cancel_stops_a_running_repo_command(tmp_path: Path) -> None:
