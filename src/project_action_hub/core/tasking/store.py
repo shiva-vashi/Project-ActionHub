@@ -1,20 +1,18 @@
 """RunStore: the queue, run status and step history in SQLite (task_runs, task_steps).
 
 Every change that depends on a run's current status checks it in the same statement (`WHERE status = ...`), so two
-processes changing the same run can't both win. Each call opens its own connection: SQLite connections are cheap,
-and this keeps the store safe to share between threads.
+processes changing the same run can't both win.
 """
 
 import json
 import sqlite3
-from collections.abc import Callable, Collection, Iterator, Sequence
-from contextlib import closing, contextmanager
+from collections.abc import Callable, Collection, Sequence
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
 from project_action_hub.core.clock import Clock, to_iso
-from project_action_hub.core.db import CORE_MIGRATIONS, MigrationSource, apply_migrations, connect, transaction
+from project_action_hub.core.db import CORE_MIGRATIONS, MigrationSource, SqliteStore, apply_migrations, transaction
 from project_action_hub.core.exceptions import InvalidRunStateError, RunNotFoundError
 from project_action_hub.core.tasking.alerts import AlertRules
 from project_action_hub.core.tasking.locks import FileLock
@@ -34,24 +32,15 @@ DISPATCH_ORDER = "priority DESC, created_at, rowid"
 type AlongWith = Callable[[sqlite3.Connection, str], None]
 
 
-class RunStore:
+class RunStore(SqliteStore):
     def __init__(self, path: Path, clock: Clock, alerts: AlertRules | None = None) -> None:
-        self.path = path
-        self.clock = clock
+        super().__init__(path, clock)
         self.alerts = alerts or AlertRules()
 
     def initialize(self, migrate_lock: Path, sources: Sequence[MigrationSource] = (CORE_MIGRATIONS,)) -> list[str]:
         """Create or upgrade the schema, under the migration lock."""
         with FileLock(migrate_lock).hold(MIGRATE_LOCK_TIMEOUT), self._connect() as conn:
             return apply_migrations(conn, sources, self.clock)
-
-    @contextmanager
-    def _connect(self) -> Iterator[sqlite3.Connection]:
-        with closing(connect(self.path)) as conn:
-            yield conn
-
-    def _now(self) -> str:
-        return to_iso(self.clock.now())
 
     # Queueing
 

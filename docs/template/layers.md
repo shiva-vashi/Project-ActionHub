@@ -62,6 +62,20 @@ A test that replaces a name patches the module that looks it up, not the package
 | `snapshots.py` | the copies of the manifests that runs read |
 | `catalog.py` | `RepoCatalog`, which loads and checks the repositories |
 
+## The worker and the stores
+
+In `core/tasking/`, the worker is a module per job:
+
+| Module | Holds |
+|---|---|
+| `dispatcher.py` | `Dispatcher`: the loop that starts runs, watches them, and stops them at a timeout or a cancel |
+| `launcher.py` | `Launcher`, and `SubprocessLauncher`, which starts a run's process |
+| `orphans.py` | cleaning up after a dead run: killing the programs it left, recording it as abandoned |
+| `housekeeping.py` | the hourly clean-up of old runs, output folders, logs, lock files and pids files |
+
+A class that keeps rows in the app's database extends `SqliteStore` (`core/db/store.py`), which opens its connections
+and gives the time as it's stored: `RunStore`, `AlertOutbox`, `RepoRunStore` and `ScheduleStore`.
+
 ## Independence
 
 `interfaces.console`, `interfaces.api` and `interfaces.web` never import each other, so any one can be removed or

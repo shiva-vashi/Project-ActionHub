@@ -10,16 +10,14 @@ once.
 
 import json
 import sqlite3
-from collections.abc import Collection, Iterator, Mapping
-from contextlib import closing, contextmanager
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
-from pathlib import Path
 from typing import Any
 
-from project_action_hub.core.clock import Clock, to_iso
-from project_action_hub.core.db import connect, transaction
+from project_action_hub.core.clock import to_iso
+from project_action_hub.core.db import SqliteStore, transaction
 from project_action_hub.core.exceptions import AppError, ScheduleNotFoundError
 from project_action_hub.core.tasking import RunRecord
 from project_action_hub.ops.schedules.timing import Timing
@@ -74,19 +72,7 @@ class Schedule:
         return self.skipped is not None and self.skipped.at > (self.last_run_at or "")
 
 
-class ScheduleStore:
-    def __init__(self, path: Path, clock: Clock) -> None:
-        self.path = path
-        self.clock = clock
-
-    @contextmanager
-    def _connect(self) -> Iterator[sqlite3.Connection]:
-        with closing(connect(self.path)) as conn:
-            yield conn
-
-    def _now(self) -> str:
-        return to_iso(self.clock.now())
-
+class ScheduleStore(SqliteStore):
     def _next(self, timing: Timing) -> str:
         return to_iso(timing.next_after(self.clock.now(), self.clock.local))
 

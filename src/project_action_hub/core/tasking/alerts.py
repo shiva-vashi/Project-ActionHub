@@ -8,15 +8,13 @@ alert of a sender that died is tried again. That can send it twice, when the sen
 
 import json
 import sqlite3
-from collections.abc import Collection, Iterator
-from contextlib import closing, contextmanager
+from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import timedelta
-from pathlib import Path
 
-from project_action_hub.core.clock import Clock, to_iso
+from project_action_hub.core.clock import to_iso
 from project_action_hub.core.config import AlertsSettings
-from project_action_hub.core.db import connect, transaction
+from project_action_hub.core.db import SqliteStore, transaction
 from project_action_hub.core.tasking.models import RunRecord, RunStatus
 
 MAX_TRIES = 6
@@ -57,16 +55,7 @@ class RunAlert:
     tries: int
 
 
-class AlertOutbox:
-    def __init__(self, path: Path, clock: Clock) -> None:
-        self.path = path
-        self.clock = clock
-
-    @contextmanager
-    def _connect(self) -> Iterator[sqlite3.Connection]:
-        with closing(connect(self.path)) as conn:
-            yield conn
-
+class AlertOutbox(SqliteStore):
     def _after(self, seconds: float) -> str:
         return to_iso(self.clock.now() + timedelta(seconds=seconds))
 
@@ -75,7 +64,7 @@ class AlertOutbox:
         with self._connect() as conn:
             row = conn.execute(
                 f"SELECT 1 FROM run_alerts WHERE next_try_at <= ? AND {WANTED} LIMIT 1",  # noqa: S608 - constant
-                (self._after(0), json.dumps(list(services))),
+                (self._now(), json.dumps(list(services))),
             ).fetchone()
         return row is not None
 
@@ -85,7 +74,7 @@ class AlertOutbox:
             rows = conn.execute(
                 f"DELETE FROM run_alerts WHERE next_try_at <= ? AND {WANTED} AND (created_at < ? OR tries >= ?)"  # noqa: S608 - constant
                 " RETURNING run_id, service",
-                (self._after(0), json.dumps(list(services)), self._after(-KEEP_SECONDS), MAX_TRIES),
+                (self._now(), json.dumps(list(services)), self._after(-KEEP_SECONDS), MAX_TRIES),
             ).fetchall()
         return [(row["run_id"], row["service"]) for row in rows]
 
@@ -96,7 +85,7 @@ class AlertOutbox:
                 "UPDATE run_alerts SET tries = tries + 1, next_try_at = ? WHERE rowid ="  # noqa: S608 - constant
                 f" (SELECT rowid FROM run_alerts WHERE next_try_at <= ? AND {WANTED}"
                 " ORDER BY created_at, rowid LIMIT 1) RETURNING *",
-                (self._after(CLAIM_SECONDS), self._after(0), json.dumps(list(services))),
+                (self._after(CLAIM_SECONDS), self._now(), json.dumps(list(services))),
             ).fetchall()
             if not rows:
                 return None

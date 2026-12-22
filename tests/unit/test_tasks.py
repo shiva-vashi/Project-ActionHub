@@ -590,7 +590,7 @@ def test_latest_runs_are_found_through_the_indexes(tmp_path: Path, monkeypatch: 
         conn.row_factory = sqlite3.Row
         return conn
 
-    monkeypatch.setattr("project_action_hub.ops.repo_tasks.store.connect", connect)
+    monkeypatch.setattr("project_action_hub.core.db.store.connect", connect)
 
     # Act
     tasks.last_repo_runs(app, ["Tool-Repo"])

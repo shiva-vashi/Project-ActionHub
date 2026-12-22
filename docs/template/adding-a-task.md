@@ -125,6 +125,18 @@ MIGRATIONS: tuple[MigrationSource, ...] = (
 Each source numbers its files on its own and applies after the core's, once, when the engine opens. Never edit a
 file that has been applied anywhere: add the next number.
 
+Read and write the tables in a class of the feature that extends `SqliteStore`, and build it in `bootstrap.py`:
+
+```python
+class OrderStore(SqliteStore):
+    def add(self, name: str) -> None:
+        with self._connect() as conn:
+            conn.execute("INSERT INTO orders (name, created_at) VALUES (?, ?)", (name, self._now()))
+```
+
+Each `_connect()` is a connection of its own, closed after the block. Wrap changes that must happen together in
+`transaction(conn)`, also from `core.db`.
+
 ## 6. Test it
 
 Follow `tests/unit/ops/test_reports.py`, in `tests/unit/` under the same path as the code:

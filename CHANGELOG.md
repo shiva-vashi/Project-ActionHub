@@ -84,6 +84,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - The web UI's `app.py` is split into a module of routes each for repositories, schedules and runs, with the pages and
   the schedule form in their own, and `services/repos.py` is now the package `services/repos/`. Nothing changes for
   users ([Layers](docs/template/layers.md#the-web-and-repos-packages)).
+- The worker's `dispatcher.py` is split: launching a run's process, cleaning up after dead runs and housekeeping have
+  modules of their own, and the classes that keep rows in the database share one base, `SqliteStore`. Nothing changes for
+  users ([Layers](docs/template/layers.md#the-worker-and-the-stores)).
 - The docs name ActionHub's own schedules as the usual way to run a task on a schedule.
   `scripts/register-scheduled-task.ps1` works as before: use it to start the worker at logon, and don't schedule the same
   job in both ([Running the app](docs/operations/running.md#on-a-schedule)).

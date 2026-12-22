@@ -18,8 +18,16 @@ from helpers.repos import onboard_tool_repo
 from project_action_hub import tasks
 from project_action_hub.core.logging import LogContext
 from project_action_hub.core.processes import KillReport
-from project_action_hub.core.tasking import Dispatcher, Engine, RunRecord, RunStatus, SubprocessLauncher, execute_run
-from project_action_hub.core.tasking.dispatcher import reconcile_orphans, remove_older
+from project_action_hub.core.tasking import (
+    Dispatcher,
+    Engine,
+    RunRecord,
+    RunStatus,
+    SubprocessLauncher,
+    execute_run,
+    reconcile_orphans,
+)
+from project_action_hub.core.tasking.housekeeping import remove_older
 from project_action_hub.core.tasking.locks import FileLock
 
 
@@ -791,7 +799,7 @@ def test_tick_dead_process_whose_run_lock_is_held_is_recorded_at_a_later_pass(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # Arrange
-    monkeypatch.setattr("project_action_hub.core.tasking.dispatcher.RUN_LOCK_WAIT_SECONDS", 0.01)
+    monkeypatch.setattr("project_action_hub.core.tasking.orphans.RUN_LOCK_WAIT_SECONDS", 0.01)
     clock = FakeClock()
     engine = make_engine(tmp_path, clock=clock)
     run = submit(engine, "echo", {"text": "a"})
@@ -831,7 +839,7 @@ def test_reconcile_orphans_while_someone_else_kills_leaves_the_run_running(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # Arrange: the first one is still killing when the second one looks
-    monkeypatch.setattr("project_action_hub.core.tasking.dispatcher.RUN_LOCK_WAIT_SECONDS", 0.01)
+    monkeypatch.setattr("project_action_hub.core.tasking.orphans.RUN_LOCK_WAIT_SECONDS", 0.01)
     engine = make_engine(tmp_path)
     run = claim(engine, submit(engine, "echo", {"text": "a"}), worker_id="w-dead")
     second = Killer(engine)

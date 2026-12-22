@@ -9,14 +9,11 @@ task_runs, which has a run from the moment it's queued; repo_runs has none until
 
 import json
 import sqlite3
-from collections.abc import Collection, Iterator, Sequence
-from contextlib import closing, contextmanager
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Any
 
-from project_action_hub.core.clock import Clock, to_iso
-from project_action_hub.core.db import connect, transaction
+from project_action_hub.core.db import SqliteStore, transaction
 from project_action_hub.core.tasking import RunRecord, RunStatus
 from project_action_hub.ops.repo_tasks.events import Event, EventEntry, EventProblem
 
@@ -83,19 +80,7 @@ def run_title(run: RunRecord) -> str:
     return f"{run.task} {run.scope}".rstrip()
 
 
-class RepoRunStore:
-    def __init__(self, path: Path, clock: Clock) -> None:
-        self.path = path
-        self.clock = clock
-
-    @contextmanager
-    def _connect(self) -> Iterator[sqlite3.Connection]:
-        with closing(connect(self.path)) as conn:
-            yield conn
-
-    def _now(self) -> str:
-        return to_iso(self.clock.now())
-
+class RepoRunStore(SqliteStore):
     def start(self, run_id: str, *, attempt: int, repo: str, task: str, argv: Sequence[str]) -> None:
         """Start the run's progress afresh for `attempt`."""
         now = self._now()
