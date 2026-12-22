@@ -504,3 +504,25 @@ def test_latest_runs_are_found_through_the_indexes(tmp_path: Path, monkeypatch: 
         assert f"INDEX {index} (" in plan
         assert "SCAN task_runs" not in plan
         assert "TEMP B-TREE" not in plan
+
+
+@pytest.mark.parametrize(
+    ("fields", "attempts"),
+    [
+        pytest.param({}, 3, id="undeclared"),
+        pytest.param({"retry": {"safe": True, "max_attempts": 2}}, 3, id="fewer-leaves-busy-retries"),
+        pytest.param({"retry": {"safe": True, "max_attempts": 5}}, 5, id="more"),
+    ],
+)
+def test_queue_repo_task_stores_the_most_attempts_the_run_may_need(
+    tmp_path: Path, fields: dict[str, Any], attempts: int
+) -> None:
+    # Arrange
+    onboard_tool_repo(tmp_path, **fields)
+    app = make_app(tmp_path, max_attempts=3)
+
+    # Act
+    run = tasks.queue_repo_task(app, "Tool-Repo", "make", {"count": 1}, ctx=CTX)
+
+    # Assert
+    assert run.max_attempts == attempts

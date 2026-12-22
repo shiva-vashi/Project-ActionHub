@@ -90,7 +90,9 @@ def test_repos_broken_manifest_shows_problems_and_fails(
 
 def test_repos_json_prints_every_field(config_dir: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     # Arrange
-    root = write_repo(tmp_path / "video-maker", manifest())
+    document = manifest()
+    document["tasks"][0].update(timeout_seconds=600, retry={"safe": True})
+    root = write_repo(tmp_path / "video-maker", document)
     write_contract_dir(config_dir.parent / "contract", [repo_entry(root)])
 
     # Act
@@ -101,7 +103,10 @@ def test_repos_json_prints_every_field(config_dir: Path, tmp_path: Path, capsys:
     assert code == EXIT_OK
     assert loaded[0]["name"] == "Video-Maker"
     assert loaded[0]["problems"] == []
-    assert [task["name"] for task in loaded[0]["tasks"]] == ["create-playlist", "status"]
+    assert [(task["name"], task["timeout_seconds"], task["retry"]) for task in loaded[0]["tasks"]] == [
+        ("create-playlist", 600, {"safe": True, "max_attempts": None}),
+        ("status", None, {"safe": False, "max_attempts": None}),
+    ]
 
 
 def test_repos_without_contract_folder_fails(config_dir: Path, capsys: pytest.CaptureFixture[str]) -> None:

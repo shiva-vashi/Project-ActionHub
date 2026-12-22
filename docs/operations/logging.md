@@ -1,6 +1,6 @@
 ---
 title: Logging
-last_updated: 2026-12-17
+last_updated: 2026-12-21
 ---
 
 # Logging
@@ -67,7 +67,7 @@ schema's version, `1`), `log.level` (`debug`, `info`, `warning` or `error`: `CRI
 
 | Code | Retryable | From |
 |---|---|---|
-| `timeout` | yes | `TimeoutError` |
+| `timeout` | yes; for a repository's command, only when its manifest [says that's safe](../reference/task-contract.md#timeout-and-retry) | `TimeoutError`, or a repository's command stopped by its timeout |
 | `connection` | yes | `ConnectionError` |
 | `rate_limited` | yes | HTTP 429 |
 | `http_5xx` | yes | HTTP 500 and above |
@@ -79,7 +79,8 @@ schema's version, `1`), `log.level` (`debug`, `info`, `warning` or `error`: `CRI
 | `dependency_missing` | no | `ImportError` |
 | `interrupted` | no | Ctrl+C |
 | `repo_busy` | yes | a repository's command exited with a code its manifest maps to `busy` |
-| `repo_failed`, `repo_crashed`, `repo_invalid_input` | no | a repository's command exited with a code its manifest maps to `failed`, `crashed` or `invalid_input` (an unlisted code is `failed`) |
+| `repo_failed`, `repo_crashed` | only when the task's manifest says that's safe | a repository's command exited with a code its manifest maps to `failed` or `crashed` (an unlisted code is `failed`) |
+| `repo_invalid_input` | no | a repository's command exited with a code its manifest maps to `invalid_input`, or the inputs don't fit the task |
 | `repo_not_found` | no | a repository's program or working folder is missing |
 | `unknown` | no | anything else |
 

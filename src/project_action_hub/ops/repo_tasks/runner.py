@@ -6,13 +6,23 @@ progress events as they arrive, and maps the exit code through the manifest's in
 
     succeeded                       the run succeeds; its result says what ran and how far it got
     cancelled                       the run is cancelled
-    busy                            retried while attempts are left (the app's own run lock was taken)
-    failed, crashed, invalid_input  the run fails with error code repo_<outcome>
+    busy                            retried while attempts are left: the app's own run lock was taken, so it did no
+                                    work
+    failed, crashed                 the run fails with error code repo_<outcome>; retried only when the task is safe to
+                                    run again
+    invalid_input                   the run fails with error code repo_invalid_input
+
+A command that has run and then timed out, failed or crashed may have done half its work, such as an upload. So the run
+starts again by itself only when the task's manifest declares it safe (retry.safe), up to its retry.max_attempts. The
+manifest copy decides, both when an attempt fails and when the next one starts: that also covers a run queued, or put
+back in the queue, by an older ActionHub.
 
 An exclusive task first takes the repository's run lock, so two exclusive tasks of one repository never run together.
 The queue already keeps them apart with the run's lock key; the lock is the backstop, e.g. for a run queued without one.
-The run's timeout (tasks.timeout_seconds) and a cancel kill the command and every process it started. The command's
-process ID is kept in the run's pids file while it runs, so the worker can kill it too if it has to kill this process.
+The run's timeout (the task's timeout_seconds, else tasks.timeout_seconds) and a cancel kill the command and every
+process it started. The timeout counts from the command's start; a wait for the run lock before it has the same limit of
+its own. The command's process ID is kept in the run's pids file while it runs, so the worker can kill it too if it has
+to kill this process.
 
 Once the attempt has started, recording its progress is best effort: a database or file failure there is logged as a
 warning, and never stops the command or changes how the run ends.
@@ -37,15 +47,15 @@ from project_action_hub.core.config.loader import (
     SECRETS_FILE_VARIABLE,
 )
 from project_action_hub.core.exceptions import AppError, TaskCancelledError
-from project_action_hub.core.logging import CLASSIFIER, LogContext
-from project_action_hub.core.logging.errors import Classification
+from project_action_hub.core.logging import CLASSIFIER, ErrorCode, LogContext
+from project_action_hub.core.logging.errors import Classification, classify_error
 from project_action_hub.core.tasking import InvalidRequestError, TaskContext
 from project_action_hub.core.tasking.locks import FileLock
 from project_action_hub.ops.repo_tasks.events import EventEntry, EventReader
 from project_action_hub.ops.repo_tasks.store import RepoRunProgress, RepoRunStore
 from project_action_hub.services.commands import Command, CommandRunner, is_path_variable
 from project_action_hub.services.files import read_tail
-from project_action_hub.services.repos import ContractValidator, ManifestSnapshot, safe_file_name
+from project_action_hub.services.repos import ContractValidator, ManifestSnapshot, RetryRule, safe_file_name
 
 RUN_ID_VARIABLE = "ACTIONHUB_RUN_ID"
 EVENTS_FILE_VARIABLE = "ACTIONHUB_EVENTS_FILE"
@@ -55,7 +65,8 @@ STDERR_TAIL = 500  # characters of standard error quoted in a failed run's error
 STDERR_READ_BYTES = 64 * 1024  # how much of its end is read for that
 LOCK_POLL_SECONDS = 0.5
 CANCELLED, TIMEOUT = "cancelled", "timeout"
-SUCCEEDED, BUSY, FAILED = "succeeded", "busy", "failed"
+SUCCEEDED, BUSY, FAILED, CRASHED = "succeeded", "busy", "failed", "crashed"
+MAYBE_HALF_DONE = frozenset({FAILED, CRASHED})  # outcomes retried only for a task that's safe to run again
 # ActionHub's own settings: a repository made from the same template would read them as its own.
 HUB_VARIABLES = frozenset({CONFIG_DIR_VARIABLE, ENVIRONMENT_VARIABLE, SECRETS_FILE_VARIABLE})
 # Set by `uv run` and by a virtual environment's activate script. uv uses UV_PROJECT_ENVIRONMENT as the project's
@@ -104,9 +115,38 @@ class RepoRunTools:
     runner: CommandRunner
     store: RepoRunStore
     locks_dir: Path  # the repositories' run locks: <locks_dir>/<repo>.lock
-    timeout_seconds: float  # 0: no limit
+    timeout_seconds: float  # for a task that declares none; 0: no limit
     environ: Mapping[str, str]
     monotonic: Callable[[], float] = time.monotonic
+
+
+@dataclass(frozen=True)
+class RunRules:
+    """How long the command may run, who set that limit, and whether it may run again after a failure."""
+
+    timeout_seconds: float  # 0: no limit
+    timeout_source: str
+    retry: RetryRule
+
+    @classmethod
+    def of(cls, task: Mapping[str, Any], repo: str, default_timeout: float) -> RunRules:
+        """The rules of a manifest's task: its own timeout, or else ActionHub's."""
+        own = task.get("timeout_seconds")
+        return cls(
+            timeout_seconds=default_timeout if own is None else own,
+            timeout_source="tasks.timeout_seconds in ActionHub's config"
+            if own is None
+            else f"timeout_seconds in {repo}'s manifest",
+            retry=RetryRule.of(task),
+        )
+
+    @property
+    def timeout(self) -> str:
+        """The limit in an error's words."""
+        return f"{self.timeout_seconds:g} s timeout ({self.timeout_source})"
+
+    def deadline(self, now: float) -> float | None:
+        return now + self.timeout_seconds if self.timeout_seconds else None
 
 
 class BestEffort:
@@ -130,9 +170,12 @@ class BestEffort:
 
 
 def run_repo_task(ctx: TaskContext, params: RepoTaskParams, tools: RepoRunTools) -> dict[str, Any]:
-    """Run the repository task. Returns the run's result; raises RepoRunError, TimeoutError or TaskCancelledError."""
+    """Run the repository task. Returns the run's result; raises RepoRunError, TaskCancelledError, or TimeoutError when
+    it waited too long for the run lock."""
     manifest = tools.snapshot.manifest
     task = _task(manifest, params)
+    rules = RunRules.of(task, params.repo, tools.timeout_seconds)
+    _refuse_unsafe_rerun(ctx, tools, rules.retry)
     problems = tools.contract.input_problems(task["inputs"], params.inputs)
     if problems:
         raise RepoRunError("repo_invalid_input", f"Invalid inputs for {params.task}: {'; '.join(problems)}")
@@ -154,13 +197,12 @@ def run_repo_task(ctx: TaskContext, params: RepoTaskParams, tools: RepoRunTools)
         stderr=ctx.output_dir / STDERR_FILE,
         pid_file=ctx.pids_file,
     )
-    deadline = tools.monotonic() + tools.timeout_seconds if tools.timeout_seconds else None
     lock = FileLock(tools.locks_dir / f"{safe_file_name(params.repo)}.lock")
     with ctx.step("run"):
         try:
             if task.get("exclusive"):
-                _take_run_lock(ctx, tools, lock, deadline, params.repo)
-            exit_code = _run(ctx, tools, command, events, deadline)
+                _take_run_lock(ctx, tools, lock, rules, params.repo)
+            exit_code = _run(ctx, tools, command, events, rules)
         finally:
             lock.release()
     outcome = outcome_of(invoke, exit_code)
@@ -168,7 +210,23 @@ def run_repo_task(ctx: TaskContext, params: RepoTaskParams, tools: RepoRunTools)
     progress: RepoRunProgress | None = None
     with BestEffort(ctx.log)("read the run's progress"):
         progress = tools.store.get(run_id, log_limit=0)
-    return _ended(params, task, command, exit_code, outcome, progress)
+    if outcome == SUCCEEDED:
+        return _result(params, task, command, exit_code, progress)
+    raise _failure(ctx, params, command, exit_code, outcome, rules)
+
+
+def _refuse_unsafe_rerun(ctx: TaskContext, tools: RepoRunTools, retry: RetryRule) -> None:
+    """Fail the run, keeping its last error, when an earlier attempt's command ran and failed and the task isn't safe
+    to run again. An older ActionHub queued such attempts, and so did this one if the task was declared safe then."""
+    if ctx.run.attempt == 1 or retry.allows(ctx.run.attempt):
+        return
+    last = tools.store.get(ctx.run.run_id, log_limit=0)
+    if last is not None and last.outcome in MAYBE_HALF_DONE:
+        raise RepoRunError(
+            ctx.run.error_code or f"repo_{last.outcome}",
+            f"{ctx.run.error_message or 'The last attempt failed'}. Not run again: the task's manifest doesn't allow it"
+            " (retry)",
+        )
 
 
 def _finish(ctx: TaskContext, tools: RepoRunTools, exit_code: int, outcome: str) -> None:
@@ -226,8 +284,12 @@ def _folder_key(folder: str) -> str:
     return os.path.normcase(os.path.normpath(folder.strip('"')))
 
 
-def _take_run_lock(ctx: TaskContext, tools: RepoRunTools, lock: FileLock, deadline: float | None, repo: str) -> None:
-    """Wait for the repository's run lock, checking for a cancel and the timeout meanwhile."""
+def _take_run_lock(ctx: TaskContext, tools: RepoRunTools, lock: FileLock, rules: RunRules, repo: str) -> None:
+    """Wait for the repository's run lock, checking for a cancel meanwhile, for as long as the command may run. The
+    command hasn't started, so a wait that takes too long is retried whatever the task declares."""
+    if lock.try_acquire():
+        return
+    deadline = rules.deadline(tools.monotonic())
     waiting = False
     best_effort = BestEffort(ctx.log)
     while not lock.try_acquire():
@@ -238,13 +300,13 @@ def _take_run_lock(ctx: TaskContext, tools: RepoRunTools, lock: FileLock, deadli
                 waiting = True
         ctx.check_cancelled()
         if deadline is not None and tools.monotonic() >= deadline:
-            raise TimeoutError(f"Still waiting for {repo}'s run lock after the {tools.timeout_seconds:g} s timeout")
+            raise TimeoutError(f"Still waiting for {repo}'s run lock after the {rules.timeout}")
         time.sleep(LOCK_POLL_SECONDS)
 
 
-def _run(ctx: TaskContext, tools: RepoRunTools, command: Command, events: Path, deadline: float | None) -> int:
-    """Run the command to its end, recording its events. Raises TaskCancelledError or TimeoutError when it was
-    stopped."""
+def _run(ctx: TaskContext, tools: RepoRunTools, command: Command, events: Path, rules: RunRules) -> int:
+    """Run the command to its end, recording its events. Raises TaskCancelledError, or RepoRunError with code
+    "timeout", when it was stopped."""
     run_id = ctx.run.run_id
     reader = EventReader(events, run_id, tools.contract.event_problems)
 
@@ -271,10 +333,14 @@ def _run(ctx: TaskContext, tools: RepoRunTools, command: Command, events: Path, 
             return TIMEOUT
         return None
 
+    may_rerun = rules.retry.allows(ctx.run.attempt + 1)
+    deadline = rules.deadline(tools.monotonic())
     try:
         result = tools.runner.run(command, watch)
     except FileNotFoundError as exc:
         raise RepoRunError("repo_not_found", f"Couldn't start {command.argv[0]}: {exc}") from exc
+    except (TimeoutError, ConnectionError) as exc:  # retryable by themselves, but the command may have run
+        raise RepoRunError(classify_error(exc)[0], str(exc), retryable=may_rerun) from exc
     finally:
         record(final=True)
     if result.stopped == CANCELLED:
@@ -282,7 +348,7 @@ def _run(ctx: TaskContext, tools: RepoRunTools, command: Command, events: Path, 
         raise TaskCancelledError(f"Run {run_id} was cancelled; its command was stopped")
     if result.stopped == TIMEOUT:
         _finish(ctx, tools, result.exit_code, FAILED)
-        raise TimeoutError(f"Stopped after the {tools.timeout_seconds:g} s timeout")
+        raise RepoRunError(ErrorCode.TIMEOUT, f"Stopped after the {rules.timeout}", retryable=may_rerun)
     return result.exit_code
 
 
@@ -293,35 +359,40 @@ def outcome_of(invoke: Mapping[str, Any], exit_code: int) -> str:
     return codes.get(str(exit_code), FAILED)
 
 
-def _ended(  # noqa: PLR0913, PLR0917 - everything the run's end is decided from
+def _result(
     params: RepoTaskParams,
     task: Mapping[str, Any],
     command: Command,
     exit_code: int,
-    outcome: str,
     progress: RepoRunProgress | None,
 ) -> dict[str, Any]:
-    """The run's result when it succeeded; otherwise raise what its outcome means."""
+    """The result of a run that succeeded."""
+    result: dict[str, Any] = {
+        "repo": params.repo,
+        "task": params.task,
+        "exit_code": exit_code,
+        "outcome": SUCCEEDED,
+        "done": progress.done if progress else None,
+        "total": progress.total if progress else None,
+    }
+    if task.get("prints_only"):
+        result["output"] = _read_text(command.stdout)[:OUTPUT_LIMIT]
+    return result
+
+
+def _failure(  # noqa: PLR0913, PLR0917 - everything the run's end is decided from
+    ctx: TaskContext, params: RepoTaskParams, command: Command, exit_code: int, outcome: str, rules: RunRules
+) -> TaskCancelledError | RepoRunError:
+    """What the outcome of a run that didn't succeed means, as the exception to raise."""
     what = f"{params.repo} {params.task}"
-    if outcome == SUCCEEDED:
-        result: dict[str, Any] = {
-            "repo": params.repo,
-            "task": params.task,
-            "exit_code": exit_code,
-            "outcome": outcome,
-            "done": progress.done if progress else None,
-            "total": progress.total if progress else None,
-        }
-        if task.get("prints_only"):
-            result["output"] = _read_text(command.stdout)[:OUTPUT_LIMIT]
-        return result
     if outcome == CANCELLED:
-        raise TaskCancelledError(f"{what} exited with code {exit_code}: cancelled")
+        return TaskCancelledError(f"{what} exited with code {exit_code}: cancelled")
     message = f"{what} exited with code {exit_code} ({outcome})"
     stderr = _stderr_excerpt(command.stderr)
     if stderr:
         message += f": {stderr}"
-    raise RepoRunError(f"repo_{outcome}", message, retryable=outcome == BUSY)
+    retryable = outcome == BUSY or (outcome in MAYBE_HALF_DONE and rules.retry.allows(ctx.run.attempt + 1))
+    return RepoRunError(f"repo_{outcome}", message, retryable=retryable)
 
 
 def _stderr_excerpt(path: Path) -> str:

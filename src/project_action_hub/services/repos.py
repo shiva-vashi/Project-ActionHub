@@ -94,8 +94,28 @@ def load_validator(contract_dir: Path) -> ContractValidator:
 
 
 @dataclass(frozen=True)
+class RetryRule:
+    """A task's retry declaration: whether ActionHub may run it again by itself after its command has run and failed.
+    `max_attempts` None: tasks.max_attempts applies."""
+
+    safe: bool = False
+    max_attempts: int | None = None
+
+    @classmethod
+    def of(cls, task: Mapping[str, Any]) -> RetryRule:
+        """The rule of a manifest's task. One that declares none isn't safe to run again."""
+        retry = task.get("retry", {})
+        return cls(safe=bool(retry.get("safe", False)), max_attempts=retry.get("max_attempts"))
+
+    def allows(self, attempt: int) -> bool:
+        """Whether attempt number `attempt` may start after an earlier attempt's command ran and failed."""
+        return self.safe and (self.max_attempts is None or attempt <= self.max_attempts)
+
+
+@dataclass(frozen=True)
 class RepoTask:
-    """One task from a repository's manifest. `inputs` is the manifest's JSON Schema object for the task's inputs."""
+    """One task from a repository's manifest. `inputs` is the manifest's JSON Schema object for the task's inputs;
+    `timeout_seconds` is None when the task declares none, so tasks.timeout_seconds applies."""
 
     name: str
     description: str
@@ -104,6 +124,8 @@ class RepoTask:
     exclusive: bool
     supports_dry_run: bool
     prints_only: bool
+    timeout_seconds: float | None = None
+    retry: RetryRule = RetryRule()
 
     @property
     def required(self) -> tuple[str, ...]:
@@ -333,4 +355,6 @@ def _task(task: Mapping[str, Any]) -> RepoTask:
         exclusive=bool(task.get("exclusive", False)),
         supports_dry_run=bool(task.get("supports_dry_run", False)),
         prints_only=bool(task.get("prints_only", False)),
+        timeout_seconds=task.get("timeout_seconds"),
+        retry=RetryRule.of(task),
     )

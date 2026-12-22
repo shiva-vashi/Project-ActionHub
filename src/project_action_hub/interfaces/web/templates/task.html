@@ -14,6 +14,7 @@
     {% if task.prints_only %}<span class="badge">prints only</span>{% endif %}
   </div>
 </div>
+<p class="muted">Timeout: {{ timeout }}<br>After a timeout, failure or crash: {{ retry }}</p>
 {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
 {% if repeated or notes %}
 <div class="notes repeat" role="status">

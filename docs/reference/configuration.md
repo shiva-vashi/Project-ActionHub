@@ -105,9 +105,9 @@ How the worker runs queued tasks: see [Tasks](../operations/tasks.md).
 | `lock_enabled` | `true` | use lock slots; `false` starts every ready run at once |
 | `max_concurrent` | `2` | lock slots: runs that execute at once (an exclusive run takes all). Two `exclusive` tasks of one repository never run together, whatever this is |
 | `rate_limit_per_minute` | `0` | most runs started in any 60 seconds; `0` = no limit |
-| `max_attempts` | `3` | attempts for a retryable failure (a task can override it) |
+| `max_attempts` | `3` | attempts for a retryable failure (a task can override it). A repository's task uses them after a `busy` exit, and after a timeout, failure or crash only when its manifest [says that's safe](task-contract.md#timeout-and-retry) |
 | `retry_backoff_seconds` | `30` | wait before the first retry; doubles each attempt |
-| `timeout_seconds` | `0` | a run longer than this is terminated (a task can override it); `0` = none. A repository task run enforces it itself and kills its command's process tree |
+| `timeout_seconds` | `0` | a run longer than this is terminated (a task can override it); `0` = none. For a repository's task it applies when the manifest declares no [`timeout_seconds`](task-contract.md#timeout-and-retry); the run enforces it itself and kills its command's process tree |
 | `poll_seconds` | `2` | how often the worker checks the queue and its runs |
 | `cancel_grace_seconds` | `30` | how long a cancelled running run has to stop before it is terminated. A repository task run stops its command within a second of the cancel |
 | `history_keep_days` | `30` | days a finished run is kept in the database, and then its [output folder](../operations/tasks.md#housekeeping) in `output_dir` |

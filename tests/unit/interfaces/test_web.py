@@ -1092,3 +1092,51 @@ def test_runs_page_lists_the_latest_finished_runs_behind_a_long_queue(tmp_path: 
 
     # Assert
     assert re.findall(r'<td><a href="/runs/([^"]+)">', recent) == finished[:0:-1]
+
+
+@pytest.mark.parametrize(
+    ("fields", "settings", "timeout", "retry"),
+    [
+        pytest.param(
+            {},
+            {},
+            "no limit (ActionHub default)",
+            "not run again automatically (the task doesn't say that's safe)",
+            id="undeclared",
+        ),
+        pytest.param(
+            {"timeout_seconds": 0, "retry": {"safe": True}},
+            {"timeout_seconds": 60},
+            "no limit (set by the task)",
+            "run again automatically, up to 3 attempts in all",
+            id="own-no-limit",
+        ),
+        pytest.param(
+            {"timeout_seconds": 600, "retry": {"safe": True, "max_attempts": 2}},
+            {"timeout_seconds": 60},
+            "stopped after 600 s (set by the task)",
+            "run again automatically, up to 2 attempts in all",
+            id="own",
+        ),
+        pytest.param(
+            {"retry": {"safe": True}},
+            {"timeout_seconds": 60, "max_attempts": 1},
+            "stopped after 60 s (ActionHub default)",
+            "not run again automatically (ActionHub allows one attempt)",
+            id="hub-limits",
+        ),
+    ],
+)
+def test_task_page_shows_the_timeout_and_the_retry_rule(
+    tmp_path: Path, fields: dict[str, Any], settings: dict[str, Any], timeout: str, retry: str
+) -> None:
+    # Arrange
+    onboard_tool_repo(tmp_path, **fields)
+    http = TestClient(web.create_app(make_app(tmp_path, **settings)))
+
+    # Act
+    text = html.unescape(http.get("/repos/Tool-Repo/tasks/make").text)
+
+    # Assert
+    assert f"Timeout: {timeout}" in text
+    assert f"After a timeout, failure or crash: {retry}" in text

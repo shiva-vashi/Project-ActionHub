@@ -10,8 +10,11 @@ from pathlib import Path
 
 import pytest
 
+from helpers.app import make_app
 from helpers.clock import FakeClock
 from helpers.engine import claim, make_engine, submit
+from helpers.repos import onboard_tool_repo
+from project_action_hub import tasks
 from project_action_hub.core.logging import LogContext
 from project_action_hub.core.processes import KillReport
 from project_action_hub.core.tasking import Dispatcher, Engine, RunRecord, RunStatus, SubprocessLauncher, execute_run
@@ -861,3 +864,24 @@ def test_housekeeping_removes_the_output_folder_with_its_run(tmp_path: Path) -> 
 
     # Assert
     assert [folder.exists() for folder in folders] == [False, True]
+
+
+def test_tick_never_times_out_a_repository_task_run(tmp_path: Path) -> None:
+    # Arrange: the worker retries what it times out, so the run enforces its own timeout, by its manifest's retry rule
+    onboard_tool_repo(tmp_path)
+    app = make_app(tmp_path, timeout_seconds=60, max_attempts=3)
+    run = tasks.queue_repo_task(app, "Tool-Repo", "make", {"count": 1}, ctx=LogContext.start())
+    now = 0.0
+    launcher = FakeLauncher(app.engine, mode="hang")
+    dispatcher = Dispatcher(engine=app.engine, launcher=launcher, log=LogContext.start(), monotonic=lambda: now)
+    dispatcher.start()
+    dispatcher.tick()
+
+    # Act
+    now = 1000.0
+    dispatcher.tick()
+
+    # Assert
+    record = app.queue.get(run.run_id)
+    assert (record.status, record.attempt) == (RunStatus.RUNNING, 1)
+    assert dispatcher.children[run.run_id].stop_reason == ""

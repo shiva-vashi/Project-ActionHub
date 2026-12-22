@@ -21,7 +21,7 @@ from project_action_hub import tasks
 from project_action_hub.bootstrap import build_repo_run_store, manifest_snapshot_dir
 from project_action_hub.core.exceptions import TaskCancelledError
 from project_action_hub.core.logging import LogContext
-from project_action_hub.core.tasking import TaskContext
+from project_action_hub.core.tasking import RunRecord, RunStatus, TaskContext
 from project_action_hub.core.tasking.locks import FileLock
 from project_action_hub.ops.repo_tasks import (
     RepoRunError,
@@ -490,7 +490,7 @@ def test_run_repo_task_timeout_stops_the_command(hub: Harness) -> None:
         return CommandResult(exit_code=1, stopped=watch())
 
     # Act
-    with pytest.raises(TimeoutError, match="Stopped after the 5 s timeout"):
+    with pytest.raises(RepoRunError, match="Stopped after the 5 s timeout"):
         run_repo_task(ctx, params_of(ctx), hub.tools(script, timeout=5, monotonic=Ticks(0, 10)))
 
     # Assert
@@ -747,7 +747,7 @@ def test_run_repo_task_timeout_stops_the_command_when_the_database_fails(
         return CommandResult(exit_code=1, stopped=watch())
 
     # Act / Assert
-    with pytest.raises(TimeoutError, match="Stopped after the 5 s timeout"):
+    with pytest.raises(RepoRunError, match="Stopped after the 5 s timeout"):
         run_repo_task(ctx, params_of(ctx), hub.tools(script, timeout=5, monotonic=Ticks(0, 10)))
 
 
@@ -904,3 +904,327 @@ def test_store_records_errors_and_limits_logs(hub: Harness) -> None:
         ("error", "app", "gave up"),
         ("info", "hub", "last"),
     ]
+
+
+# Timeouts and retries
+
+SAFE = {"retry": {"safe": True}}
+
+
+def set_make(hub: Harness, **fields: Any) -> None:
+    """Declare `fields` on the repository's task `make`, and reload the catalog."""
+    onboard_tool_repo(hub.tmp_path, **fields)
+    hub.app.repos.reload()
+
+
+def set_crashed_code(hub: Harness, **fields: Any) -> None:
+    """set_make(), with exit code 2 meaning crashed."""
+    set_make(hub, **fields)
+    path = hub.root / "task-manifest.json"
+    document = json.loads(path.read_text(encoding="utf-8"))
+    document["invoke"]["exit_codes"]["2"] = "crashed"
+    path.write_text(json.dumps(document), encoding="utf-8")
+    hub.app.repos.reload()
+
+
+def times_out(command: Command, watch: Watch) -> CommandResult:
+    """A command that does its work, then hangs until the run's timeout stops it."""
+    reason = watch()
+    assert reason == "timeout"
+    return CommandResult(exit_code=1, stopped=reason)
+
+
+def run_until_finished(hub: Harness, monkeypatch: pytest.MonkeyPatch, run: RunRecord, *scripts: Script) -> int:
+    """Start the queued run as often as it's ready, attempt n with the nth script (then the last), its timeout already
+    passed at the first check. Returns how often the command ran."""
+    ran = 0
+
+    def tools(ctx: TaskContext, repo: str) -> RepoRunTools:
+        def script(command: Command, watch: Watch) -> CommandResult:
+            nonlocal ran
+            ran += 1
+            return scripts[min(ran, len(scripts)) - 1](command, watch)
+
+        return hub.tools(script, timeout=5, monotonic=Ticks(0, 1000))
+
+    monkeypatch.setattr(tasks, "build_repo_run_tools", tools)
+    while not hub.app.queue.get(run.run_id).finished:
+        assert hub.app.engine.store.next_ready() is not None, "the run waits instead of ending"
+        tasks.run_here(hub.app, run.run_id)
+    return ran
+
+
+def queue_make(hub: Harness) -> RunRecord:
+    return tasks.queue_repo_task(hub.app, "Tool-Repo", "make", {"count": 1}, ctx=CTX)
+
+
+@pytest.fixture
+def eager(tmp_path: Path) -> Harness:
+    """A hub that retries at once, up to 3 attempts."""
+    root = onboard_tool_repo(tmp_path)
+    app = make_app(tmp_path, max_attempts=3, retry_backoff_seconds=0)
+    return Harness(app=app, root=root, tmp_path=tmp_path)
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        pytest.param({}, id="undeclared"),
+        pytest.param({"retry": {"safe": False}}, id="declared-unsafe"),
+        pytest.param({"timeout_seconds": 60}, id="own-timeout"),
+    ],
+)
+@pytest.mark.parametrize(
+    ("script", "error_code"),
+    [
+        pytest.param(times_out, "timeout", id="timeout"),
+        pytest.param(exits(1), "repo_failed", id="failed"),
+        pytest.param(exits(2), "repo_crashed", id="crashed"),
+    ],
+)
+def test_a_task_not_declared_safe_such_as_an_upload_never_runs_twice(
+    eager: Harness, monkeypatch: pytest.MonkeyPatch, fields: dict[str, Any], script: Script, error_code: str
+) -> None:
+    # Arrange
+    set_crashed_code(eager, **fields)
+    run = queue_make(eager)
+
+    # Act
+    ran = run_until_finished(eager, monkeypatch, run, script)
+
+    # Assert
+    record = eager.app.queue.get(run.run_id)
+    assert ran == 1
+    assert (record.status, record.error_code, record.attempt) == (RunStatus.FAILED, error_code, 1)
+
+
+@pytest.mark.parametrize(
+    ("retry", "attempts"),
+    [
+        pytest.param({"safe": True}, 3, id="hub-attempts"),
+        pytest.param({"safe": True, "max_attempts": 2}, 2, id="fewer"),
+        pytest.param({"safe": True, "max_attempts": 5}, 5, id="more"),
+    ],
+)
+@pytest.mark.parametrize(
+    "script",
+    [pytest.param(times_out, id="timeout"), pytest.param(exits(1), id="failed"), pytest.param(exits(2), id="crashed")],
+)
+def test_a_safe_task_is_retried_up_to_its_attempts(
+    eager: Harness, monkeypatch: pytest.MonkeyPatch, retry: dict[str, Any], attempts: int, script: Script
+) -> None:
+    # Arrange
+    set_crashed_code(eager, retry=retry)
+    run = queue_make(eager)
+
+    # Act
+    ran = run_until_finished(eager, monkeypatch, run, script)
+
+    # Assert
+    record = eager.app.queue.get(run.run_id)
+    assert ran == attempts
+    assert (record.status, record.attempt) == (RunStatus.FAILED, attempts)
+
+
+@pytest.mark.parametrize(("code", "status"), [(5, RunStatus.FAILED), (4, RunStatus.CANCELLED)])
+def test_a_safe_task_isnt_retried_after_invalid_input_or_a_cancel(
+    eager: Harness, monkeypatch: pytest.MonkeyPatch, code: int, status: RunStatus
+) -> None:
+    # Arrange
+    set_make(eager, **SAFE)
+    run = queue_make(eager)
+
+    # Act
+    ran = run_until_finished(eager, monkeypatch, run, exits(code))
+
+    # Assert
+    assert (ran, eager.app.queue.get(run.run_id).status) == (1, status)
+
+
+@pytest.mark.parametrize("fields", [{}, {"retry": {"safe": True, "max_attempts": 2}}], ids=["undeclared", "safe"])
+def test_a_busy_task_is_retried_whatever_it_declares(
+    eager: Harness, monkeypatch: pytest.MonkeyPatch, fields: dict[str, Any]
+) -> None:
+    # Arrange
+    set_make(eager, **fields)
+    run = queue_make(eager)
+
+    # Act
+    ran = run_until_finished(eager, monkeypatch, run, exits(3))
+
+    # Assert
+    record = eager.app.queue.get(run.run_id)
+    assert (ran, record.error_code, record.attempt) == (3, "repo_busy", 3)
+
+
+def test_an_unsafe_task_that_fails_after_a_busy_attempt_isnt_run_again(
+    eager: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Arrange
+    run = queue_make(eager)
+
+    # Act
+    ran = run_until_finished(eager, monkeypatch, run, exits(3), times_out)
+
+    # Assert
+    record = eager.app.queue.get(run.run_id)
+    assert (ran, record.error_code, record.attempt) == (2, "timeout", 2)
+
+
+def test_a_safe_task_waits_for_its_backoff_before_the_next_attempt(
+    hub: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Arrange: the config waits 10 s before attempt 2
+    set_make(hub, **SAFE)
+    run = queue_make(hub)
+    monkeypatch.setattr(tasks, "build_repo_run_tools", lambda _ctx, _repo: hub.tools(exits(1)))
+
+    # Act
+    tasks.run_here(hub.app, run.run_id)
+
+    # Assert
+    record = hub.app.queue.get(run.run_id)
+    assert (record.status, record.error_code) == (RunStatus.QUEUED, "repo_failed")
+    assert record.not_before is not None
+    assert hub.app.engine.store.next_ready() is None
+
+
+def requeue_after(hub: Harness, outcome: str | None, *, error_code: str, message: str) -> RunRecord:
+    """A run whose first attempt is over and which waits for the second, as an older ActionHub left it. `outcome` is
+    the command's, None when it never started."""
+    run = queue_make(hub)
+    store = hub.app.engine.store
+    store.claim(run.run_id, worker_id="w-old", host="host")
+    hub.store.start(run.run_id, attempt=1, repo="Tool-Repo", task="make", argv=["tool"])
+    if outcome is not None:
+        hub.store.finish(run.run_id, exit_code=1, outcome=outcome)
+    store.requeue(run.run_id, delay_seconds=0, error_code=error_code, error_message=message)
+    return run
+
+
+def test_a_timed_out_run_an_older_version_requeued_isnt_run_again(
+    eager: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Arrange
+    run = requeue_after(eager, "failed", error_code="timeout", message="Stopped after the 5 s timeout")
+
+    # Act
+    ran = run_until_finished(eager, monkeypatch, run, exits(0))
+
+    # Assert: it fails with the error it already had
+    record = eager.app.queue.get(run.run_id)
+    assert (ran, record.status, record.error_code) == (0, RunStatus.FAILED, "timeout")
+    assert record.error_message == (
+        "Stopped after the 5 s timeout. Not run again: the task's manifest doesn't allow it (retry)"
+    )
+
+
+@pytest.mark.parametrize(
+    ("fields", "outcome", "error_code"),
+    [
+        pytest.param({}, None, "timeout", id="waited-for-the-run-lock"),
+        pytest.param({}, "busy", "repo_busy", id="busy"),
+        pytest.param(SAFE, "failed", "timeout", id="declared-safe"),
+    ],
+)
+def test_a_requeued_run_that_may_start_again_does(
+    eager: Harness, monkeypatch: pytest.MonkeyPatch, fields: dict[str, Any], outcome: str | None, error_code: str
+) -> None:
+    # Arrange
+    set_make(eager, **fields)
+    run = requeue_after(eager, outcome, error_code=error_code, message="slow")
+
+    # Act
+    ran = run_until_finished(eager, monkeypatch, run, exits(0))
+
+    # Assert
+    assert (ran, eager.app.queue.get(run.run_id).status) == (1, RunStatus.SUCCEEDED)
+
+
+@pytest.mark.parametrize("error", [TimeoutError("slow disk"), ConnectionResetError("share gone")])
+@pytest.mark.parametrize(("fields", "retryable"), [({}, False), (SAFE, True)], ids=["undeclared", "safe"])
+def test_run_repo_task_error_while_the_command_runs_follows_the_retry_rule(
+    hub: Harness, error: Exception, fields: dict[str, Any], *, retryable: bool
+) -> None:
+    # Arrange
+    set_make(hub, **fields)
+    ctx = hub.context()
+
+    def script(command: Command, watch: Watch) -> CommandResult:
+        raise error
+
+    # Act
+    with pytest.raises(RepoRunError, match=str(error)) as caught:
+        run_repo_task(ctx, params_of(ctx), hub.tools(script))
+
+    # Assert
+    assert caught.value.retryable is retryable
+
+
+@pytest.mark.parametrize(
+    ("fields", "default", "message"),
+    [
+        pytest.param({"timeout_seconds": 7}, 5, "7 s timeout (timeout_seconds in Tool-Repo's manifest)", id="own"),
+        pytest.param({"timeout_seconds": 7}, 0, "7 s timeout (timeout_seconds in Tool-Repo's manifest)", id="only-own"),
+        pytest.param({}, 5, "5 s timeout (tasks.timeout_seconds in ActionHub's config)", id="hub"),
+    ],
+)
+def test_run_repo_task_timeout_says_which_limit_applied(
+    hub: Harness, fields: dict[str, Any], default: float, message: str
+) -> None:
+    # Arrange
+    set_make(hub, **fields)
+    ctx = hub.context()
+
+    # Act
+    with pytest.raises(RepoRunError) as caught:
+        run_repo_task(ctx, params_of(ctx), hub.tools(times_out, timeout=default, monotonic=Ticks(0, 100)))
+
+    # Assert
+    assert (caught.value.code, str(caught.value)) == ("timeout", f"Stopped after the {message}")
+
+
+def test_run_repo_task_timeout_of_zero_overrides_the_hubs_limit(hub: Harness) -> None:
+    # Arrange
+    set_make(hub, timeout_seconds=0)
+    ctx = hub.context()
+
+    def script(command: Command, watch: Watch) -> CommandResult:
+        assert watch() is None
+        return CommandResult(exit_code=0)
+
+    # Act
+    result = run_repo_task(ctx, params_of(ctx), hub.tools(script, timeout=5, monotonic=Ticks(0, 100)))
+
+    # Assert
+    assert result["outcome"] == "succeeded"
+
+
+def test_run_repo_task_timeout_starts_with_the_command_not_with_the_wait_for_the_lock(
+    hub: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Arrange: 8 s pass before the lock is free, and 8 s more while the command runs, with a 10 s timeout
+    now = 0.0
+    set_make(hub, timeout_seconds=10)
+    ctx = hub.context()
+    held = FileLock(hub.tmp_path / "locks" / "Tool-Repo.lock")
+    assert held.try_acquire()
+
+    def sleep(seconds: float) -> None:
+        nonlocal now
+        now += 8
+        held.release()
+
+    monkeypatch.setattr(time, "sleep", sleep)
+
+    def script(command: Command, watch: Watch) -> CommandResult:
+        nonlocal now
+        now += 8
+        assert watch() is None
+        return CommandResult(exit_code=0)
+
+    # Act
+    result = run_repo_task(ctx, params_of(ctx), hub.tools(script, monotonic=lambda: now))
+
+    # Assert
+    assert (now, result["outcome"]) == (16, "succeeded")

@@ -49,7 +49,7 @@ def build_repo_run_store(config: LoadedConfig, *, clock: Clock | None = None) ->
 
 def build_repo_run_tools(ctx: TaskContext, repo: str) -> RepoRunTools:
     """What a repository task run needs, for the repository `repo`: its saved manifest, the contract, a process
-    runner, the progress store, the run locks' folder and the run's timeout."""
+    runner, the progress store, the run locks' folder and the timeout for a task that declares none."""
     config = ctx.config
     return RepoRunTools(
         snapshot=read_snapshot(manifest_snapshot_dir(config), repo),

@@ -235,16 +235,19 @@ def onboard_inputs_repo(project_dir: Path, name: str = "Inputs-Repo") -> Path:
     return root
 
 
-def write_tool_repo(folder: Path, name: str = "Tool-Repo") -> Path:
-    """The tool repository at `folder`: its manifest and tool.py. Returns the folder."""
-    write_repo(folder, tool_manifest(name))
+def write_tool_repo(folder: Path, name: str = "Tool-Repo", **make_fields: object) -> Path:
+    """The tool repository at `folder`: its manifest, with `make_fields` added to the task `make`, and tool.py.
+    Returns the folder."""
+    document = tool_manifest(name)
+    document["tasks"][0].update(make_fields)
+    write_repo(folder, document)
     (folder / "tool.py").write_text(TOOL_SCRIPT, encoding="utf-8")
     return folder
 
 
-def onboard_tool_repo(project_dir: Path, name: str = "Tool-Repo") -> Path:
-    """The tool repository in `project_dir`/repos, listed in `project_dir`/contract (hub.contract_dir's default).
-    Returns the repository's folder."""
-    root = write_tool_repo(project_dir / "repos" / name, name)
+def onboard_tool_repo(project_dir: Path, name: str = "Tool-Repo", **make_fields: object) -> Path:
+    """The tool repository in `project_dir`/repos, listed in `project_dir`/contract (hub.contract_dir's default), with
+    `make_fields` added to its task `make`. Returns the repository's folder."""
+    root = write_tool_repo(project_dir / "repos" / name, name, **make_fields)
     write_contract_dir(project_dir / "contract", [repo_entry(root, name)])
     return root

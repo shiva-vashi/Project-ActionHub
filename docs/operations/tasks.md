@@ -84,6 +84,8 @@ and executes the task. Its exit code:
   `tasks.max_attempts`, or the task's own `max_attempts`.
 - A run that runs longer than its timeout (the task's `timeout_seconds`, else `tasks.timeout_seconds`; 0 = none) is
   stopped by force (see below) and retried the same way, with error code `timeout`.
+- A repository's task follows its own manifest instead: it is **not** run again after a timeout, a failure or a crash
+  unless the manifest says that's safe ([Repository tasks](#repository-tasks)).
 
 ## Cancelling
 
@@ -187,9 +189,13 @@ cancelling above, with these differences:
 - As a backstop, an `exclusive` task's run also takes the repository's run lock (`locks/repos/<repo>.lock`). It waits
   for that lock only when the lock key didn't keep the runs apart, such as for a run queued before lock keys existed,
   and checks for a cancel and its timeout meanwhile.
-- `repo-task` turns the worker's own timeout off: the run enforces `tasks.timeout_seconds` itself, so it can kill the
-  repository's command and every process it started before it ends. A cancel is seen within a fraction of a second
+- `repo-task` turns the worker's own timeout off: the run enforces the timeout itself, so it can kill the repository's
+  command and every process it started before it ends. The limit is the task's `timeout_seconds` in its manifest, else
+  `tasks.timeout_seconds`, and counts from the command's start. A cancel is seen within a fraction of a second
   and stops the command the same way.
+- Once the command has started, only a task whose manifest declares `retry.safe` is run again after a timeout, a failure
+  or a crash. A `busy` exit is always retried while attempts are left. See
+  [Timeout and retry](../reference/task-contract.md#timeout-and-retry).
 - How the run ends follows the command's exit code; see
   [Task contract](../reference/task-contract.md#running-a-repository-task).
 

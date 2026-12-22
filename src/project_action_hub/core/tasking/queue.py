@@ -41,10 +41,11 @@ class TaskQueue:
         dry_run: bool = False,
         source: str = "",
         lock_key: str = "",
+        max_attempts: int | None = None,
         allow_internal: bool = False,
     ) -> RunRecord:
         """Queue one run of `task`. Raises UnknownTaskError or InvalidRequestError; nothing is stored then.
-        Runs with the same `lock_key` never run at once."""
+        Runs with the same `lock_key` never run at once. `max_attempts` overrides the task's and the setting's."""
         spec = self.engine.registry.get(task)
         if spec.internal and not allow_internal:
             raise InvalidRequestError(f"{spec.name} can't be queued by name: {spec.help}")
@@ -55,7 +56,7 @@ class TaskQueue:
             task=spec.name,
             params=checked,
             tracking_id=ctx.tracking_id,
-            max_attempts=spec.max_attempts or settings.max_attempts,
+            max_attempts=max_attempts or spec.max_attempts or settings.max_attempts,
             scope=scope or "",
             source=source,
             priority=spec.priority if priority is None else priority,

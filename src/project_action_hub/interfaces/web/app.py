@@ -124,6 +124,8 @@ class Pages:
             repeated=repeated,
             notes=notes,
             recent=tasks.repo_runs(self.app, repo.name, task.name, limit=TASK_RECENT),
+            timeout=timeout_text(task, self.app.config.settings.tasks.timeout_seconds),
+            retry=retry_text(task, self.app.config.settings.tasks.max_attempts),
         )
 
     def repeat_form(self, request: Request, repo: tasks.Repo, task: tasks.RepoTask, run_id: str) -> HTMLResponse:
@@ -322,6 +324,24 @@ def add_repo_routes(web: FastAPI, pages: Pages, same_origin: Dependency) -> None
                 code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             )
         return run_redirect(record.run_id)
+
+
+def timeout_text(task: tasks.RepoTask, default: float) -> str:
+    """How long the task may run, and whether the task or ActionHub's setting (`default`) says so. 0: no limit."""
+    own = task.timeout_seconds
+    seconds = default if own is None else own
+    limit = f"stopped after {seconds:g} s" if seconds else "no limit"
+    return f"{limit} ({'ActionHub default' if own is None else 'set by the task'})"
+
+
+def retry_text(task: tasks.RepoTask, default: int) -> str:
+    """What happens after the task's command has run and timed out, failed or crashed."""
+    attempts = task.retry.max_attempts or default
+    if not task.retry.safe:
+        return "not run again automatically (the task doesn't say that's safe)"
+    if attempts == 1:
+        return "not run again automatically (ActionHub allows one attempt)"
+    return f"run again automatically, up to {attempts} attempts in all"
 
 
 def by_category(repo_tasks: Sequence[tasks.RepoTask]) -> list[tuple[str, list[tasks.RepoTask]]]:

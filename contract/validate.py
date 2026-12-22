@@ -75,6 +75,9 @@ def _task_problems(task: Mapping[str, Any], invoke: Mapping[str, Any]) -> list[s
         problems.append("supports_dry_run is true, but invoke.dry_run_args is empty")
     if task.get("prints_only") and task.get("exclusive"):
         problems.append("a prints_only task can't be exclusive")
+    retry = task.get("retry", {})
+    if "max_attempts" in retry and not retry["safe"]:
+        problems.append("retry.max_attempts is given, but retry.safe is false")
     return problems
 
 

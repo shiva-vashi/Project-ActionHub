@@ -3,6 +3,7 @@
 import re
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -12,6 +13,7 @@ from project_action_hub.core.exceptions import RepoCatalogError, RepoNotFoundErr
 from project_action_hub.core.tasking import InvalidRequestError
 from project_action_hub.services.repos import (
     RepoCatalog,
+    RetryRule,
     is_routable_name,
     load_validator,
     read_snapshot,
@@ -376,3 +378,68 @@ def test_validator_build_argv_places_inputs_and_refuses_bad_ones(contract_dir: P
     ]
     with pytest.raises(InvalidRequestError, match="create-playlist needs name"):
         validator.build_argv(manifest(), "create-playlist", {}, dry_run=False)
+
+
+@pytest.mark.parametrize(
+    ("fields", "timeout", "rule"),
+    [
+        pytest.param({}, None, RetryRule(), id="undeclared"),
+        pytest.param({"timeout_seconds": 0, "retry": {"safe": False}}, 0, RetryRule(), id="no-limit"),
+        pytest.param(
+            {"timeout_seconds": 90.5, "retry": {"safe": True, "max_attempts": 2}}, 90.5, RetryRule(True, 2), id="both"
+        ),
+    ],
+)
+def test_repos_task_timeout_and_retry_come_from_the_manifest(
+    contract_dir: Path, tmp_path: Path, fields: dict[str, Any], timeout: float | None, rule: RetryRule
+) -> None:
+    # Arrange
+    document = manifest()
+    document["tasks"][0].update(fields)
+    catalog = catalog_with(contract_dir, repo_entry(write_repo(tmp_path / "video-maker", document)))
+
+    # Act
+    task = catalog.get("Video-Maker").task("create-playlist")
+
+    # Assert
+    assert (task.timeout_seconds, task.retry) == (timeout, rule)
+
+
+@pytest.mark.parametrize(
+    ("fields", "expected"),
+    [
+        pytest.param({"timeout_seconds": -1}, "less than the minimum of 0", id="negative-timeout"),
+        pytest.param({"timeout_seconds": "60"}, "is not of type 'number'", id="text-timeout"),
+        pytest.param({"retry": True}, "is not of type 'object'", id="retry-not-an-object"),
+        pytest.param({"retry": {}}, "'safe' is a required property", id="retry-without-safe"),
+        pytest.param({"retry": {"safe": True, "max_attempts": 1}}, "less than the minimum of 2", id="one-attempt"),
+        pytest.param(
+            {"retry": {"safe": False, "max_attempts": 2}},
+            "retry.max_attempts is given, but retry.safe is false",
+            id="attempts-of-an-unsafe-task",
+        ),
+    ],
+)
+def test_validator_refuses_a_bad_timeout_or_retry(contract_dir: Path, fields: dict[str, Any], expected: str) -> None:
+    # Arrange
+    document = manifest()
+    document["tasks"][0].update(fields)
+
+    # Act
+    problems = load_validator(contract_dir).manifest_problems(document)
+
+    # Assert
+    assert len(problems) == 1
+    assert expected in problems[0]
+
+
+@pytest.mark.parametrize(
+    ("rule", "allowed"),
+    [
+        pytest.param(RetryRule(), [False, False, False], id="unsafe"),
+        pytest.param(RetryRule(safe=True), [True, True, True], id="no-limit-of-its-own"),
+        pytest.param(RetryRule(safe=True, max_attempts=3), [True, True, False], id="three"),
+    ],
+)
+def test_retry_rule_allows_attempts_two_to_its_maximum(rule: RetryRule, allowed: list[bool]) -> None:
+    assert [rule.allows(attempt) for attempt in (2, 3, 4)] == allowed

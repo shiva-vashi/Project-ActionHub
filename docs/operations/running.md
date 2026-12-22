@@ -99,7 +99,7 @@ JSON over HTTP; FastAPI's docs are at `/docs`.
 | `GET /runs/{run_id}/output/{stdout\|stderr}` | everything a repository task's command printed so far to that stream, as `text/plain` in UTF-8; `404` for any other run, or when there's no such file |
 | `POST /runs/{run_id}/cancel` | cancel it |
 | `PATCH /runs/{run_id}` | `{"priority": N}` |
-| `GET /repos` | the onboarded repositories: `name`, `path`, `ok`, `problems`, and `tasks` with each one's `inputs` schema |
+| `GET /repos` | the onboarded repositories: `name`, `path`, `ok`, `problems`, and `tasks` with each one's `inputs` schema, `timeout_seconds` and `retry` (see below) |
 | `GET /repos/{repo}` | one of them |
 | `POST /repos/reload` | read `repos.json` and the manifests again → `{"loaded_at", "repos"}` |
 | `POST /repos/{repo}/tasks/{task}` | queue a run of a repository's task: `{"inputs", "priority", "dry_run"}` → `201` and the run |
@@ -108,6 +108,9 @@ JSON over HTTP; FastAPI's docs are at `/docs`.
   the response returns it in `X-Tracking-ID`. Each request logs one `http.request` event with status and duration.
 - **Errors:** `{"error", "detail", "tracking_id"}` with `404` unknown task, run or repository, or no such output, `409` the
   run's state forbids it, `422` bad input, `503` the repositories can't be read.
+- **Timeout and retry:** each task of `GET /repos` (and of `repos --json`) has `timeout_seconds`, `null` when the
+  manifest declares none and `tasks.timeout_seconds` applies, and `retry` with `safe` and `max_attempts`, `null` when
+  `tasks.max_attempts` applies ([Task contract](../reference/task-contract.md#timeout-and-retry)).
 - **Dead runs:** `GET /runs`, `/runs/queue` and `/runs/{run_id}` first record a run whose worker and process are both
   gone as [abandoned](tasks.md#abandoned-runs-and-orphans), and kill the command they left running.
 - **Access:** only `Host` headers in `server.allowed_hosts` are served. With `APP__SERVER__API_TOKEN` set, every call
@@ -124,7 +127,7 @@ anywhere on a repository's or a task's card opens it, except on its last run, wh
 |---|---|
 | `/` | a card per onboarded repository: whether its manifest is usable, its task count, its problems and its last run. **Reload** reads `repos.json` and the manifests again |
 | `/repos/<repo>` | the repository's tasks, grouped by category (tasks without one under *Other*), with badges for exclusive, dry-run and prints-only tasks, and each task's last run |
-| `/repos/<repo>/tasks/<task>` | the task's form, made from its inputs schema (below); **Queue run** queues it and opens its run. Below it, the task's last 5 runs |
+| `/repos/<repo>/tasks/<task>` | the task's timeout and whether a failed run is run again automatically, then its form, made from its inputs schema (below); **Queue run** queues it and opens its run. Below it, the task's last 5 runs |
 | `/runs` | running, queued and recent runs (it refreshes every 10 s), which you can [filter](#finding-runs). When the app has tasks of its own, also a form to queue one with JSON inputs; the page stops refreshing while you fill it in |
 | `/runs/<run_id>` | one run with its steps, a cancel button and a priority form; for a repository task, its live progress and output, and [**Run again**](#running-a-task-again) |
 | `/runs/<run_id>/output/<stdout or stderr>` | everything a repository task's command printed to that stream, as plain text |

@@ -56,6 +56,9 @@ Work through the repositories one at a time. Record one result row per repositor
    take over two minutes). Record `pass`, or the failing tests with their first error line.
 6. **Compare schema versions.** Read `schema_version` from the manifest. When it's older than the official contract,
    record the change the repository needs, taken from `contract/CHANGELOG.md`.
+7. **Look for undeclared timeouts and retries.** List the manifest's tasks without `timeout_seconds` or without `retry`.
+   Both are optional, so this isn't a failure: a task without `retry` is never run again after a failure, and one
+   without `timeout_seconds` gets ActionHub's `tasks.timeout_seconds`, which may be no limit.
 
 ## 3. Report
 
@@ -70,6 +73,9 @@ Below the table, add:
 - **For each repository that needs work:** what failed and the fix, in one or two lines. A failing manifest or test
   usually means the repository's code must change. Suggest running `actionhub-onboard` in it, or ask whether to fix it
   here.
+- **Tasks that declare no `timeout_seconds` or `retry`,** per repository, in one line each. They are declared in the
+  repository's task registry, never in the manifest by hand. Suggest values only after reading what the task does, and
+  let the user decide.
 - **Every file the sync changed, per repository**, so the user can review and commit them.
 
 Commit nothing.

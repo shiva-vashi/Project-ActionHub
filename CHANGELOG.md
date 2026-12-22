@@ -60,6 +60,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - The worker's housekeeping deletes a run's output folder, `<output_dir>/<run_id>/`, once the run is gone from the
   database and nothing in the folder changed for `tasks.history_keep_days`. Before, these folders were kept forever.
   Nothing else in `output_dir` is touched ([Tasks](docs/operations/tasks.md#housekeeping)).
+- A repository task can declare its own `timeout_seconds` and, with `retry`, that it's safe to run again after a
+  failure, in its manifest. Both are optional, so the contract stays version 1. The task's page, `repos --json` and the
+  API's `/repos` show them ([Task contract](docs/reference/task-contract.md#timeout-and-retry)).
 - Workflow `windows-tests.yml` runs the tests on Windows for every pull request and push to `main` and `stage`
   ([Development commands](docs/reference/development-commands.md#ci)).
 
@@ -111,6 +114,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   ([Task contract](docs/reference/task-contract.md#running-a-repository-task)).
 - The run page's progress log keeps its scroll position when the page updates
   ([Running the app](docs/operations/running.md#web-ui)).
+
+- A repository task that timed out is no longer run again automatically, unless its manifest declares `retry.safe`.
+  Before, it was retried up to `tasks.max_attempts` times, so a task that uploads could have uploaded again. A run that
+  an older version put back in the queue after a timeout fails instead of starting again. A task declared safe is also
+  retried after `failed` and `crashed`; `busy` is retried as before
+  ([Task contract](docs/reference/task-contract.md#timeout-and-retry)).
+- A repository task's timeout counts from its command's start, not from before the wait for the repository's run lock,
+  and the error of a run it stopped says which limit applied
+  ([Task contract](docs/reference/task-contract.md#running-a-repository-task)).
 
 ### Removed
 

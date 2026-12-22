@@ -30,6 +30,13 @@ REPORT_SCRIPT = """
 import json, os
 print(json.dumps({"text": "\u0915\u0948\u0932\u093e\u0936 \u2713", "env": dict(os.environ)}, ensure_ascii=False))
 """
+# Uploads, which must happen once, then hangs.
+UPLOAD_SCRIPT = """
+import time
+with open("uploads.txt", "a") as uploads:
+    print("uploaded", file=uploads)
+time.sleep(60)
+"""
 
 
 def worker_for(app: tasks.App) -> Dispatcher:
@@ -134,11 +141,12 @@ def test_cancel_stops_a_running_repo_command(tmp_path: Path) -> None:
     assert progress.outcome == "cancelled"
 
 
-def test_timeout_stops_a_repo_command_and_fails_the_last_attempt(tmp_path: Path) -> None:
-    # Arrange
-    onboard_tool_repo(tmp_path)
-    app = make_app(tmp_path, poll_seconds=0.05, timeout_seconds=1, max_attempts=1)
-    run = tasks.queue_repo_task(app, "Tool-Repo", "make", {"count": 0, "sleep": 60}, ctx=CTX)
+def test_an_upload_stopped_by_its_own_timeout_isnt_run_again(tmp_path: Path) -> None:
+    # Arrange: the command uploads, then hangs; attempts are left and there's no backoff
+    root = onboard_tool_repo(tmp_path, timeout_seconds=2)
+    (root / "tool.py").write_text(UPLOAD_SCRIPT, encoding="utf-8")
+    app = make_app(tmp_path, poll_seconds=0.05, max_attempts=3, retry_backoff_seconds=0)
+    run = tasks.queue_repo_task(app, "Tool-Repo", "make", {"count": 0}, ctx=CTX)
     worker = worker_for(app)
 
     # Act
@@ -147,8 +155,9 @@ def test_timeout_stops_a_repo_command_and_fails_the_last_attempt(tmp_path: Path)
 
     # Assert
     record = app.queue.get(run.run_id)
-    assert (record.status, record.error_code) == (RunStatus.FAILED, "timeout")
-    assert record.error_message == "Stopped after the 1 s timeout"
+    assert (record.status, record.error_code, record.attempt) == (RunStatus.FAILED, "timeout", 1)
+    assert record.error_message == "Stopped after the 2 s timeout (timeout_seconds in Tool-Repo's manifest)"
+    assert (root / "uploads.txt").read_text(encoding="utf-8") == "uploaded\n"
 
 
 def test_run_here_runs_a_prints_only_task_in_the_repository(tmp_path: Path) -> None:

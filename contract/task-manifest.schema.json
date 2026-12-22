@@ -120,6 +120,29 @@
           "type": "boolean",
           "default": false,
           "description": "The task only prints an answer to standard output and exits. It sends no progress events."
+        },
+        "timeout_seconds": {
+          "type": "number",
+          "minimum": 0,
+          "description": "How long the task's command may run, in seconds. ActionHub then kills it and every process it started. 0 means no limit. Absent: ActionHub's own tasks.timeout_seconds."
+        },
+        "retry": {"$ref": "#/$defs/retry"}
+      }
+    },
+    "retry": {
+      "type": "object",
+      "description": "Whether ActionHub may run the task again by itself after its command timed out, failed or crashed. Absent: it may not.",
+      "required": ["safe"],
+      "additionalProperties": false,
+      "properties": {
+        "safe": {
+          "type": "boolean",
+          "description": "Running the task again, with the same inputs, after it stopped at any point does no harm: nothing is uploaded, sent or created twice."
+        },
+        "max_attempts": {
+          "type": "integer",
+          "minimum": 2,
+          "description": "The most attempts of one run, the first one included. Only with safe true. Absent: ActionHub's own tasks.max_attempts."
         }
       }
     },

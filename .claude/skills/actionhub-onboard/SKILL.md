@@ -40,6 +40,9 @@ Follow the user's global rules throughout:
    - the arguments that select it (`argv`)
    - every input it reads, with its type, default, and whether it's required
    - whether it takes the run lock (`exclusive`), honours a dry run, or only prints an answer
+   - how long its longest normal run takes, for `timeout_seconds`: well above that, or `0` when it has no sensible limit
+   - whether running it again, after it stopped at any point, does no harm (`retry.safe`). Read what it uploads, sends,
+     adds or deletes, and whether it checks what is already done. When in doubt, it isn't safe
 
    For an own registry, read each task body and the functions it calls to see which shared options it really uses.
 5. Find how runs end and report progress:
@@ -51,7 +54,9 @@ Follow the user's global rules throughout:
 
 Show the user:
 
-- **A table of tasks:** name, `argv`, category, `exclusive`, `supports_dry_run`, `prints_only`.
+- **A table of tasks:** name, `argv`, category, `exclusive`, `supports_dry_run`, `prints_only`, `timeout_seconds`,
+  `retry`. Give the reason for each timeout and each `safe`, and ask the user to confirm them: a wrong `safe` can upload
+  something twice, and a timeout that is too short kills good runs.
 - **For each task, its inputs:** name, type, required or optional, default, flag, and description.
 - **Rules between inputs** that the schema can't express. These become `x-rules` sentences.
 - **Where the declarations go.** They go in the registry itself, so the registry stays the one source of truth. Never
@@ -75,6 +80,8 @@ Wait for the user's OK before editing.
      (`Field(description=...)`).
    - Own registry: add the declarations to the task decorator, for example `inputs=(TaskInput(...), ...)`. Build the
      argparse flags from them where that keeps one source of truth.
+   - Either kind: declare each task's `timeout_seconds` and `retry` beside its inputs, as the user confirmed them. Leave
+     `retry` out for a task that isn't safe to run again, and `timeout_seconds` out to use ActionHub's own limit.
 2. **Generate the manifest** with the new command, and write `task-manifest.json` at the repository root (2-space
    indent, trailing newline).
    - `app.name` is the repository folder name.

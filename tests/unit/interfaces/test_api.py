@@ -168,7 +168,7 @@ def test_build_remote_host_with_token_listens_on_the_api_port(tmp_path: Path) ->
 
 def repo_client(tmp_path: Path) -> tuple[TestClient, tasks.App]:
     """A client whose app has the tool repository onboarded."""
-    onboard_tool_repo(tmp_path)
+    onboard_tool_repo(tmp_path, timeout_seconds=600, retry={"safe": True, "max_attempts": 2})
     return client(tmp_path)
 
 
@@ -186,6 +186,10 @@ def test_repos_lists_each_repository_with_its_tasks_and_input_schemas(tmp_path: 
     make = one["tasks"][0]
     assert (make["name"], make["exclusive"], make["supports_dry_run"]) == ("make", True, True)
     assert make["inputs"]["required"] == ["count"]
+    assert [(task["timeout_seconds"], task["retry"]) for task in one["tasks"]] == [
+        (600, {"safe": True, "max_attempts": 2}),
+        (None, {"safe": False, "max_attempts": None}),
+    ]
 
 
 def test_reload_reads_the_repositories_again(tmp_path: Path) -> None:

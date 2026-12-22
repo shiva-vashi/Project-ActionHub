@@ -110,8 +110,8 @@ OUTPUT_TAIL_LINES, OUTPUT_TAIL_BYTES = 200, 64 * 1024  # how much of an output f
 
 
 # One task runs every onboarded repository's tasks: the registry is fixed when a process starts, while the catalog
-# changes on reload. Its own timeout is off (0): the run enforces tasks.timeout_seconds itself, so it can stop the
-# repository's command along with its own process.
+# changes on reload. Its own timeout is off (0): the run enforces the repository task's timeout itself, so it can stop
+# the repository's command along with its own process, and so the worker, which would retry it, never times it out.
 @REGISTRY.task(
     REPO_TASK,
     params=RepoTaskParams,
@@ -183,7 +183,8 @@ def queue_repo_task(  # noqa: PLR0913 - one keyword per request option
 ) -> RunRecord:
     """Queue a run of the onboarded repository `repo`'s task `task`. Raises RepoNotFoundError, UnknownTaskError or
     InvalidRequestError; nothing is stored then. Runs of the repository's exclusive tasks share a lock key, so a
-    queued one takes no slot while another is running."""
+    queued one takes no slot while another is running. The run may start tasks.max_attempts times, or as often as the
+    task declares when that's more; whether a failure uses them is decided when it happens (ops.repo_tasks.runner)."""
     entry = app.repos.get(repo)
     if entry.manifest is None:
         raise InvalidRequestError(f"{repo}'s manifest can't be used: {'; '.join(entry.problems)}")
@@ -203,6 +204,7 @@ def queue_repo_task(  # noqa: PLR0913 - one keyword per request option
         dry_run=dry_run,
         source=source,
         lock_key=f"repo:{repo}" if spec.exclusive else "",
+        max_attempts=max(app.config.settings.tasks.max_attempts, spec.retry.max_attempts or 0),
         allow_internal=True,
     )
 

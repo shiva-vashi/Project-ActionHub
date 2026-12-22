@@ -122,9 +122,55 @@ Each task has these fields:
 | `exclusive` | No | The task takes the app's run lock: ActionHub never runs two exclusive tasks of the app at once |
 | `supports_dry_run` | No | The task honours `invoke.dry_run_args` |
 | `prints_only` | No | The task prints an answer and exits, with no progress events |
+| `timeout_seconds` | No | How long the command may run, in seconds; `0` means no limit. Absent: ActionHub's `tasks.timeout_seconds` |
+| `retry` | No | Whether ActionHub may run the task again by itself after a failure. Absent: it may not ([Timeout and retry](#timeout-and-retry)) |
 
 Every input needs a `type` and a `description`. An input is **required** when its name is in `required`. Every other
 input is optional, and its `default` says what the app uses when it isn't given.
+
+### Timeout and retry
+
+Only the app knows how long a task should take, and whether running it twice does harm. So each task declares both:
+
+```json
+{
+  "name": "build-kibana",
+  "description": "Rebuild every app's saved objects from their definitions",
+  "argv": ["build-kibana"],
+  "inputs": {"type": "object", "properties": {}},
+  "timeout_seconds": 300,
+  "retry": {"safe": true, "max_attempts": 2}
+}
+```
+
+- **`timeout_seconds`** is a guard against a command that hangs, not a target. Set it well above the longest normal run:
+  the command is killed wherever it is.
+- **`retry.safe`** (required in `retry`) is `true` only when running the task again with the same inputs, after it
+  stopped **at any point**, does no harm. A task that uploads, sends or adds something isn't safe, unless it checks what
+  is already done first. Neither is one that can leave a half-written file behind which its next run takes for a
+  complete one.
+- **`retry.max_attempts`** is the most attempts of one run, the first included: `2` or more. Absent: ActionHub's
+  `tasks.max_attempts`. It needs `safe` to be `true`.
+
+What ActionHub does after an attempt:
+
+| The attempt | Declared `safe` | Not declared, or `safe` is `false` |
+|---|---|---|
+| timed out, `failed` or `crashed` | runs again while attempts are left | the run fails |
+| `busy` | runs again while attempts are left | the same: the app did no work |
+| `invalid_input` or `cancelled` | the run ends | the run ends |
+| waited too long for the run lock | runs again while attempts are left | the same: the command never started |
+
+A new attempt waits `tasks.retry_backoff_seconds`, doubled after each one. Every attempt counts, `busy` ones too. A run
+gets `tasks.max_attempts` attempts, or `retry.max_attempts` when that is higher, and a `busy` attempt may use them all.
+The other outcomes stop at `retry.max_attempts`.
+
+A run whose own process dies (error code `abandoned`) is never run again by itself, whatever the task declares. You can
+always run a task again yourself with **Run again**.
+
+The manifest copy decides when an attempt fails, and again when the next one starts. So when a run is waiting for its
+next attempt and the task isn't declared safe, because an older ActionHub queued it or the manifest changed, the run
+fails with its last error instead of starting the command.
 
 ### Placing inputs on the command line
 
@@ -193,6 +239,7 @@ An app made from the Python Repo Template takes every input as one JSON object:
 - An `x-cli` switch is a boolean, and an `x-cli` list is an array.
 - A task with `supports_dry_run` needs `invoke.dry_run_args`.
 - A `prints_only` task isn't `exclusive`.
+- `retry.max_attempts` is given only when `retry.safe` is `true`.
 
 Rules between inputs that JSON Schema can't express, such as "`overwrite` needs `topic` or `playlist`", go in
 `inputs.x-rules` as sentences. ActionHub shows them on the task's form.
@@ -255,7 +302,9 @@ A worker then runs it in its own process:
    its place among the events' own log lines. If the database or the events file can't be used for a moment, the
    command keeps running: ActionHub logs one warning in the run's log and tries again at the next poll, so events
    are still recorded once and in order.
-5. A cancel, or the run's timeout (`tasks.timeout_seconds`), kills the command and every process it started. While
+5. A cancel, or the run's timeout (the task's `timeout_seconds`, else `tasks.timeout_seconds`), kills the command and
+   every process it started. The timeout counts from the moment the command starts, so waiting in the queue or for the
+   repository's run lock never shortens it. The wait for the run lock has the same limit of its own. While
    the command runs, its process ID is kept in `<metadata_dir>/locks/runs/<run_id>.pids`, so if the worker has to
    kill the run's process after the cancel grace period, it kills the command too
    ([Tasks](../operations/tasks.md#stopping-a-run-by-force)).
@@ -267,8 +316,8 @@ A worker then runs it in its own process:
 | `succeeded` | succeeds. Its result holds `repo`, `task`, `exit_code`, `outcome`, `done` and `total`, and for a `prints_only` task the command's `output` (up to 64 KiB) |
 | `cancelled` | is cancelled |
 | `busy` | is retried while attempts are left (error code `repo_busy`), else fails |
-| `failed`, `crashed`, `invalid_input` | fails with error code `repo_failed`, `repo_crashed` or `repo_invalid_input`, and the end of the command's standard error: its last 500 characters, from the start of a line when one starts there |
-| timeout | is retried while attempts are left, else fails with error code `timeout` |
+| `failed`, `crashed`, `invalid_input` | is retried after `failed` or `crashed` when the task [allows it](#timeout-and-retry), else fails with error code `repo_failed`, `repo_crashed` or `repo_invalid_input`, and the end of the command's standard error: its last 500 characters, from the start of a line when one starts there |
+| timeout | is retried when the task [allows it](#timeout-and-retry), else fails with error code `timeout`. The error says which limit applied: the manifest's or ActionHub's |
 
 Inputs that no longer fit the manifest copy fail the run with `repo_invalid_input`. A missing program or working
 folder fails it with `repo_not_found`.
