@@ -69,9 +69,10 @@ tasks and any problem with their manifests.
 
 | Page | Covers |
 |---|---|
-| [Running the app](docs/operations/running.md) | Console, worker, API, web UI, scripts and scheduling |
+| [Running the app](docs/operations/running.md) | Console, worker, API, web UI and scripts |
 | [Task contract](docs/reference/task-contract.md) | Manifest and progress event schemas, how repos are read and run |
 | [Tasks](docs/operations/tasks.md) | Statuses, retries, timeouts, cancelling |
+| [Schedules](docs/operations/schedules.md) | Running tasks hourly, daily or weekly |
 | [Alerts](docs/operations/alerts.md) | Discord and Slack messages about failed runs |
 | [Configuration](docs/reference/configuration.md) | Config layers, environments and every setting |
 | [Logging](docs/operations/logging.md) | Log files and tracking IDs |

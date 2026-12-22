@@ -14,10 +14,15 @@ and their progress, cancel them, change their priority.
     GET   /repos/{repo}
     POST  /repos/reload                   read repos.json and the manifests again
     POST  /repos/{repo}/tasks/{task}      {"inputs", "priority", "dry_run"}  → 201 and the run
+    GET   /schedules                      the schedules, each with its next run, last run, last skip and problem
+    POST  /schedules                      {"repo", "task", "inputs", "dry_run", "timing", "enabled"}  → 201 and it
+    GET   /schedules/{id}
+    PATCH /schedules/{id}                 any of {"inputs", "dry_run", "timing", "enabled"}; enabled false pauses it
+    DELETE /schedules/{id}                → 204
 
 With server.api_token set, every call but /health needs `Authorization: Bearer <token>`. Errors are
-{"error", "detail", "tracking_id"} with 404 (unknown task, run or repository, or no such output), 409 (the run's
-state forbids it), 422 (bad input) or 503 (the repositories can't be read).
+{"error", "detail", "tracking_id"} with 404 (unknown task, run, repository or schedule, or no such output), 409 (the
+run's state forbids it), 422 (bad input) or 503 (the repositories can't be read).
 
 The calls that read runs first record any whose worker and process are both gone as abandoned.
 """
@@ -39,6 +44,7 @@ from project_action_hub.core.exceptions import (
     RepoCatalogError,
     RepoNotFoundError,
     RunNotFoundError,
+    ScheduleNotFoundError,
     UnknownTaskError,
 )
 from project_action_hub.core.tasking import InvalidRequestError, RunRecord, RunStatus, StepRecord
@@ -50,6 +56,7 @@ ERROR_STATUS: dict[type[AppError], int] = {
     RunNotFoundError: status.HTTP_404_NOT_FOUND,
     RepoNotFoundError: status.HTTP_404_NOT_FOUND,
     OutputNotFoundError: status.HTTP_404_NOT_FOUND,
+    ScheduleNotFoundError: status.HTTP_404_NOT_FOUND,
     RepoCatalogError: status.HTTP_503_SERVICE_UNAVAILABLE,
     InvalidRunStateError: status.HTTP_409_CONFLICT,
     InvalidRequestError: status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -73,6 +80,28 @@ class RepoTaskRequest(BaseModel):
     inputs: dict[str, Any] = Field(default_factory=dict)
     priority: int | None = None
     dry_run: bool = False
+
+
+class ScheduleRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    repo: str = Field(min_length=1)
+    task: str = Field(min_length=1)
+    inputs: dict[str, Any] = Field(default_factory=dict)
+    dry_run: bool = False
+    timing: tasks.Timing
+    enabled: bool = True
+
+
+class ScheduleChange(BaseModel):
+    """What to change; anything left out, or null, stays as it is."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    inputs: dict[str, Any] | None = None
+    dry_run: bool | None = None
+    timing: tasks.Timing | None = None
+    enabled: bool | None = None
 
 
 class PriorityRequest(BaseModel):
@@ -205,8 +234,52 @@ def create_app(app: tasks.App) -> FastAPI:
         )
         return run_json(record)
 
+    add_schedule_routes(router, app)
     api.include_router(router)
     return api
+
+
+def add_schedule_routes(router: APIRouter, app: tasks.App) -> None:
+    @router.get("/schedules")
+    def list_schedules(request: Request) -> list[dict[str, Any]]:
+        tasks.record_dead_runs(app, request_log(request))
+        return [state.as_dict() for state in tasks.schedules(app)]
+
+    @router.post("/schedules", status_code=status.HTTP_201_CREATED)
+    def create_schedule(body: ScheduleRequest, request: Request) -> dict[str, Any]:
+        state = tasks.create_schedule(
+            app,
+            body.repo,
+            body.task,
+            body.inputs,
+            timing=body.timing,
+            ctx=request_log(request),
+            dry_run=body.dry_run,
+            enabled=body.enabled,
+        )
+        return state.as_dict()
+
+    @router.get("/schedules/{schedule_id}")
+    def get_schedule(schedule_id: int, request: Request) -> dict[str, Any]:
+        tasks.record_dead_runs(app, request_log(request))
+        return tasks.get_schedule(app, schedule_id).as_dict()
+
+    @router.patch("/schedules/{schedule_id}")
+    def change_schedule(schedule_id: int, body: ScheduleChange, request: Request) -> dict[str, Any]:
+        state = tasks.change_schedule(
+            app,
+            schedule_id,
+            ctx=request_log(request),
+            inputs=body.inputs,
+            dry_run=body.dry_run,
+            timing=body.timing,
+            enabled=body.enabled,
+        )
+        return state.as_dict()
+
+    @router.delete("/schedules/{schedule_id}", status_code=status.HTTP_204_NO_CONTENT)
+    def delete_schedule(schedule_id: int, request: Request) -> None:
+        tasks.delete_schedule(app, schedule_id, ctx=request_log(request))
 
 
 def repo_json(repo: tasks.Repo) -> dict[str, Any]:

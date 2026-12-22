@@ -27,7 +27,7 @@
   {% if run.scope %}<tr><th>Scope</th><td>{{ run.scope }}</td></tr>{% endif %}
   <tr><th>Priority</th><td>{{ run.priority }}</td></tr>
   <tr><th>Attempt</th><td>{{ run.attempt }}/{{ run.max_attempts }}{% if run.dry_run %} (dry run){% endif %}</td></tr>
-  <tr><th>Source</th><td>{{ run.source }}</td></tr>
+  <tr><th>Source</th><td>{% if schedule_id %}<a href="/schedules/{{ schedule_id }}">{{ run.source }}</a>{% else %}{{ run.source }}{% endif %}</td></tr>
   <tr><th>Created</th><td>{{ run.created_at }}</td></tr>
   <tr><th>Started</th><td>{{ run.started_at or "" }}</td></tr>
   <tr><th>Finished</th><td>{{ run.finished_at or "" }}</td></tr>

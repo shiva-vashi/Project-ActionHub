@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from helpers.config import base_config, write_config_dir
 from project_action_hub import tasks
+from project_action_hub.core.clock import Clock
 from project_action_hub.core.tasking import RunRecord, TaskContext, TaskRegistry
 from project_action_hub.core.tasking.locks import FileLock
 
@@ -53,6 +54,7 @@ def make_app(
     *,
     registry: TaskRegistry | None = None,
     server: dict[str, object] | None = None,
+    clock: Clock | None = None,
     **tasks_settings: object,
 ) -> tasks.App:
     """`server` values go in config.json, except api_token: it's a secret, so it comes from APP__SERVER__API_TOKEN."""
@@ -60,7 +62,7 @@ def make_app(
     token = settings.pop("api_token", None)
     environ = {} if token is None else {"APP__SERVER__API_TOKEN": str(token)}
     folder = make_config_dir(tmp_path, server=settings, **tasks_settings)
-    return tasks.open_app(config_dir=folder, environ=environ, configure_logs=False, registry=registry)
+    return tasks.open_app(config_dir=folder, environ=environ, configure_logs=False, registry=registry, clock=clock)
 
 
 def clear_app_environment(monkeypatch: pytest.MonkeyPatch) -> None:

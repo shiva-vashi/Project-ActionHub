@@ -1,0 +1,4 @@
+{# A schedule's next run. One that's due waits for a worker's next pass; one long due waits for a worker to start. #}
+{% if not schedule.enabled %}<span class="muted">Paused</span>
+{%- else %}{{ local_time(schedule.next_run_at) }}{% if schedule.next_run_at <= now_iso %} <span class="badge warn">due</span>{% endif %}
+{%- endif %}

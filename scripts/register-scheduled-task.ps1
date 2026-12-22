@@ -12,6 +12,10 @@ the lock slots were busy, another exclusive task of the repository was running, 
 After 3 the run isn't lost: a worker runs it, so keep one running (-Worker) and see how the run ended with the
 `runs` command.
 
+To run a repository's task on a schedule, the usual way is ActionHub's own schedules (docs/operations/schedules.md):
+they need only the worker (-Worker), and show their next and last runs. Don't schedule the same job in both: neither
+knows about the other, so it would run twice.
+
 Use -WhatIf to see the job without registering it.
 
 .EXAMPLE

@@ -36,6 +36,7 @@ Control blocks the `.venv\Scripts\project-action-hub.exe` launcher, use `uv run 
 | `output RUN_ID [--stderr] [--tail N]` | what a repository task run's command printed so far: its whole standard output, or with `--stderr` its standard error; `--tail N` prints only the last N lines (from at most the last 8 MiB) |
 | `cancel RUN_ID` | cancel a queued run; ask a running one to stop at its next step |
 | `priority RUN_ID N` | change a queued run's priority |
+| `schedules list \| add \| edit \| pause \| resume \| delete` | manage the [schedules](schedules.md) the worker queues runs by |
 | `alerts test` | send a test message to every enabled [alert](alerts.md) service now, and print whether each took it; exits `1` when one failed or none is enabled |
 | `config show [--scope S]` | every setting, its value (secrets masked) and the file or variable that set it |
 | `db backup TARGET` | copy the database (a file, or into an existing folder) while the app runs |
@@ -67,6 +68,9 @@ the worker's config folder and environment), within the lock slots. Run as many 
 `metadata_dir`: the slots are shared. Ctrl+C (or SIGTERM) stops starting runs; runs already going keep running and
 record their own result. See [Tasks](tasks.md) for statuses, retries, timeouts and cancelling.
 
+The worker also queues the runs of the [schedules](schedules.md) that are due, in the background so its loop never waits
+for them. Without a worker nothing is queued.
+
 The worker also sends the [alerts](alerts.md) about runs that failed, if you turned them on. Without a worker they wait,
 and are dropped after a day.
 
@@ -75,7 +79,11 @@ To see whether one is running, look at the foot of the web UI's sidebar, run `qu
 
 ### On a schedule
 
-Queue the run from the scheduler and let the worker run it, or run it in place:
+Use ActionHub's own [schedules](schedules.md): you create them in the web UI, the console or the API, they show their next
+and last runs, and they never queue a run while the last one still waits. All they need is a running worker.
+
+A scheduler outside ActionHub can still start a run, by queueing it for the worker or running it in place. Don't schedule
+the same job in both places: neither knows about the other, so it would run twice.
 
     project-action-hub --env prod run-repo "Pdf Extractor" my-task --now
 
@@ -108,10 +116,11 @@ JSON over HTTP; FastAPI's docs are at `/docs`.
 | `GET /repos/{repo}` | one of them |
 | `POST /repos/reload` | read `repos.json` and the manifests again → `{"loaded_at", "repos"}` |
 | `POST /repos/{repo}/tasks/{task}` | queue a run of a repository's task: `{"inputs", "priority", "dry_run"}` → `201` and the run |
+| `GET`, `POST /schedules`; `GET`, `PATCH`, `DELETE /schedules/{id}` | manage the [schedules](schedules.md#api) |
 
 - **Tracking:** send `X-Tracking-ID` (or `X-Request-ID`) and the request, its run and the run's steps log under it;
   the response returns it in `X-Tracking-ID`. Each request logs one `http.request` event with status and duration.
-- **Errors:** `{"error", "detail", "tracking_id"}` with `404` unknown task, run or repository, or no such output, `409` the
+- **Errors:** `{"error", "detail", "tracking_id"}` with `404` unknown task, run, repository or schedule, or no such output, `409` the
   run's state forbids it, `422` bad input, `503` the repositories can't be read.
 - **Timeout and retry:** each task of `GET /repos` (and of `repos --json`) has `timeout_seconds`, `null` when the
   manifest declares none and `tasks.timeout_seconds` applies, and `retry` with `safe` and `max_attempts`, `null` when
@@ -133,12 +142,15 @@ anywhere on a repository's or a task's card opens it, except on its last run, wh
 | `/` | a card per onboarded repository: whether its manifest is usable, its task count, its problems and its last run. **Reload** reads `repos.json` and the manifests again |
 | `/repos/<repo>` | the repository's tasks, grouped by category (tasks without one under *Other*), with badges for exclusive, dry-run and prints-only tasks, and each task's last run |
 | `/repos/<repo>/tasks/<task>` | the task's timeout and whether a failed run is run again automatically, then its form, made from its inputs schema (below); **Queue run** queues it and opens its run. Below it, the task's last 5 runs |
+| `/repos/<repo>/tasks/<task>/schedule` | the same form with times instead of a priority, to [schedule](schedules.md) the task |
+| `/schedules` | every schedule: when it runs, its next run, its last run and any problem, with a **Pause** or **Resume** button (it refreshes every 10 s) |
+| `/schedules/<id>` | one schedule, with a form to change it |
 | `/runs` | running, queued and recent runs (it refreshes every 10 s), which you can [filter](#finding-runs). When the app has tasks of its own, also a form to queue one with JSON inputs; the page stops refreshing while you fill it in |
 | `/runs/<run_id>` | one run with its steps, a cancel button and a priority form; for a repository task, its live progress and output, and [**Run again**](#running-a-task-again) |
 | `/runs/<run_id>/output/<stdout or stderr>` | everything a repository task's command printed to that stream, as plain text |
 
-The web UI only queues runs. While no worker is running, the **Runs** page and the page of a queued run say so, with the
-command that starts one:
+The web UI only queues runs. While no worker is running, the **Runs** page, the page of a queued run and the schedules'
+pages say so, with the command that starts one:
 
 ```powershell
 uv run python -m project_action_hub worker
@@ -241,16 +253,17 @@ debug a run's code, use the **Console command** configuration with `run TASK ...
 which runs it in that process.
 
 `register-scheduled-task.ps1` registers a Task Scheduler job in the `\project-action-hub\` folder that runs as you while
-you're logged on. Add `-WhatIf` to see the job without registering it, and `-Force` to replace one.
+you're logged on. Use it to start the worker at logon. To run a repository's task on a schedule, use ActionHub's own
+[schedules](schedules.md) instead of a job per task, and never both for the same task: it would run twice. Add `-WhatIf` to see the job without registering it, and `-Force` to replace one.
 
 ```powershell
+# the worker: starts at logon, restarted within a minute if it stops
+.\scripts\register-scheduled-task.ps1 -Worker -Environment prod
 # a repository's task on a schedule: run-repo <repo> <task> --now (Schedule: Once, Hourly, Daily, Weekly)
 .\scripts\register-scheduled-task.ps1 -Repo Project-Rudra -Task my-task -Schedule Daily -At 06:30 -Environment prod
 .\scripts\register-scheduled-task.ps1 -Repo 'Pdf Extractor' -Task my-task -Params 'folder=D:\My Files\', 'limit=5'
 # one of the app's own tasks: run <task> --now
 .\scripts\register-scheduled-task.ps1 -Task my-task -Schedule Weekly -DaysOfWeek Monday,Thursday -At 07:00 -Params name=value
-# the worker: starts at logon, restarted within a minute if it stops
-.\scripts\register-scheduled-task.ps1 -Worker -Environment prod
 ```
 
 `-Repo` and `-Task` take the names the `repos` command lists; the script doesn't check that they exist. Each `-Params`

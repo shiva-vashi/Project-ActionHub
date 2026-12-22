@@ -68,11 +68,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   run queues its alert in the new table `run_alerts`, and a worker sends it, with a few retries; one over a day old is
   dropped. The run's error text is included only with `alerts.error_excerpt`, and `alerts test` sends a test message
   ([Alerts](docs/operations/alerts.md)).
+- Schedules: a worker queues runs of a repository's task by itself, hourly, daily or weekly, in the computer's local time.
+  Create, change, pause, resume and delete them in the web UI (**Schedules**, and **Schedule this task** on a task's
+  page), with the console's `schedules` commands or the API's `/schedules`. A time is skipped while the schedule's last
+  run hasn't finished, and one missed by more than an hour isn't made up for. They're kept in the new table `schedules`,
+  added when the app next starts; restart the worker too, since an older one queues no schedules
+  ([Schedules](docs/operations/schedules.md)).
 - Workflow `windows-tests.yml` runs the tests on Windows for every pull request and push to `main` and `stage`
   ([Development commands](docs/reference/development-commands.md#ci)).
 
 ### Changed
 
+- The docs name ActionHub's own schedules as the usual way to run a task on a schedule.
+  `scripts/register-scheduled-task.ps1` works as before: use it to start the worker at logon, and don't schedule the same
+  job in both ([Running the app](docs/operations/running.md#on-a-schedule)).
 - ECS log events follow Metrics-Nest's shared event schema: `service.name` is the repo name `Project-ActionHub`
   (setting `logging.service_name`), `service.environment` is no longer written, scope / task / step go in
   `app.channel` / `app.playlist` / `app.topic` (were `app.scope` / `app.task` / `app.step`), `app.schema` is `1`, and

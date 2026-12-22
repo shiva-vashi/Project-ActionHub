@@ -101,7 +101,7 @@ Every setting is in [Configuration](../reference/configuration.md#alerts).
 in the database, in one step, whether the run's process, a worker, the web UI, the API or the console records it. The
 next worker finds the alert there, even if the process that queued it died right after.
 
-- Keep a worker running if you schedule jobs with `--now`: those runs need no worker, but their alerts do.
+- Keep a worker running if you schedule `--now` jobs in Task Scheduler: those runs need no worker, but their alerts do.
 - A worker sends within a few seconds. It sends in the background, so a slow webhook doesn't hold up the runs.
 - A try that fails (no answer within 10 seconds, or any answer but success) is repeated after 1, 4, 16, 64 and 256
   minutes. After 6 tries, about 5.7 hours, the alert is given up. Each service has its own tries.

@@ -1,0 +1,1 @@
+<form class="inline" method="post" action="/schedules/{{ schedule.schedule_id }}/{{ "pause" if schedule.enabled else "resume" }}"><button type="submit">{{ "Pause" if schedule.enabled else "Resume" }}</button></form>

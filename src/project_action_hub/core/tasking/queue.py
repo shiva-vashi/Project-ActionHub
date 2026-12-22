@@ -16,6 +16,7 @@ from project_action_hub.core.logging import LogContext, new_run_id
 from project_action_hub.core.tasking.engine import Engine
 from project_action_hub.core.tasking.models import RunRecord, RunStatus, StepRecord
 from project_action_hub.core.tasking.registry import TaskSpec
+from project_action_hub.core.tasking.store import AlongWith
 
 
 class InvalidRequestError(AppError):
@@ -43,9 +44,11 @@ class TaskQueue:
         lock_key: str = "",
         max_attempts: int | None = None,
         allow_internal: bool = False,
+        along_with: AlongWith | None = None,
     ) -> RunRecord:
         """Queue one run of `task`. Raises UnknownTaskError or InvalidRequestError; nothing is stored then.
-        Runs with the same `lock_key` never run at once. `max_attempts` overrides the task's and the setting's."""
+        Runs with the same `lock_key` never run at once. `max_attempts` overrides the task's and the setting's.
+        `along_with` changes other tables in the transaction that stores the run."""
         spec = self.engine.registry.get(task)
         if spec.internal and not allow_internal:
             raise InvalidRequestError(f"{spec.name} can't be queued by name: {spec.help}")
@@ -63,6 +66,7 @@ class TaskQueue:
             exclusive=spec.exclusive,
             lock_key=lock_key,
             dry_run=dry_run,
+            along_with=along_with,
         )
         ctx.child(run_id=record.run_id, task=spec.name, scope=record.scope).info(
             f"Queued {spec.name} (priority {record.priority})", "task.queued", source=source

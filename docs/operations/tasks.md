@@ -168,12 +168,14 @@ Two cases to know about:
 | `repo_runs` | repository task run (latest attempt): repository, task, command line, done and total, reported outcome, exit code, outcome |
 | `repo_run_items` | item a repository task run worked on: name, status, times, error |
 | `repo_run_logs` | line for the run's page: the events' messages and errors, and what ActionHub noticed |
+| `schedules` | [schedule](schedules.md): repository, task, inputs, dry run, times, next run (none while paused), last run, last skipped time and why |
 
 The `repo_*` tables come from the `repo_tasks` migrations (`src/project_action_hub/ops/repo_tasks/migrations/`) and
 are deleted with their run. `repo_runs` has a run's row only once its command starts, so a repository's latest runs
 are looked up in `task_runs`, by the repository and task in its `params`. The same migrations index those:
 `ix_task_runs_repo` (repository, created) and `ix_task_runs_repo_task` (repository, task, created), both for
-`repo-task` runs only.
+`repo-task` runs only. `schedules` comes from the `schedules` migrations (`src/project_action_hub/ops/schedules/migrations/`)
+and keeps its rows when housekeeping deletes their runs.
 
 Migrations are numbered SQL files in `src/project_action_hub/core/db/migrations/`, applied in order at startup; a feature
 with its own tables adds its own folder to `tasks.MIGRATIONS` (see [Adding a task](../template/adding-a-task.md)).
@@ -199,6 +201,7 @@ cancelling above, with these differences:
 - Once the command has started, only a task whose manifest declares `retry.safe` is run again after a timeout, a failure
   or a crash. A `busy` exit is always retried while attempts are left. See
   [Timeout and retry](../reference/task-contract.md#timeout-and-retry).
+- A [schedule](schedules.md) queues them through the same call, with the source `schedule:<id>`.
 - How the run ends follows the command's exit code; see
   [Task contract](../reference/task-contract.md#running-a-repository-task).
 

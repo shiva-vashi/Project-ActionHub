@@ -8,10 +8,16 @@ class Clock(Protocol):
     def now(self) -> datetime:
         """The current time, timezone-aware."""
 
+    def local(self, moment: datetime) -> datetime:
+        """The same moment as this machine's local time, with its UTC offset then."""
+
 
 class SystemClock:
     def now(self) -> datetime:
         return datetime.now(UTC)
+
+    def local(self, moment: datetime) -> datetime:
+        return moment.astimezone()  # the system's own rules, so no time zone data is needed
 
 
 def to_iso(moment: datetime) -> str:

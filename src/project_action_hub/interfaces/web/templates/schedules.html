@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% block head %}<noscript><meta http-equiv="refresh" content="10"></noscript>{% endblock %}
+{% block title %}Schedules · {{ app_name }}{% endblock %}
+{% block content %}
+<h1 data-reload-ms="10000">Schedules</h1>
+<p class="muted">A worker queues a run at each schedule's times. Next runs are in this computer's local time ({{ now.tzname() }}).</p>
+{% if not workers %}{% with effect = "schedules queue nothing" %}{% include "_no_worker.html" %}{% endwith %}{% endif %}
+<table>
+  <tr><th>Schedule</th><th>When</th><th>Next run</th><th>Last run</th><th></th></tr>
+  {% for state in states %}
+  {% set schedule = state.schedule %}
+  <tr>
+    <td><a href="/schedules/{{ schedule.schedule_id }}">{{ schedule.repo }} · {{ schedule.task }}</a>{% if schedule.dry_run %} <span class="badge">dry run</span>{% endif %}
+      {% if schedule.inputs %}<div class="skip">{% for name, value in schedule.inputs.items() %}{{ name }}={{ value | string | truncate(60) }}{{ "" if loop.last else ", " }}{% endfor %}</div>{% endif %}
+      {% if state.problem %}<div class="skip bad"><span class="badge bad">problem</span> {{ state.problem }}. It queues nothing until that's fixed.</div>{% endif %}</td>
+    <td>{{ schedule.timing.describe() }}</td>
+    <td>{% include "_schedule_state.html" %}</td>
+    <td>{% include "_schedule_last.html" %}</td>
+    <td>{% include "_schedule_switch.html" %}</td>
+  </tr>
+  {% else %}
+  <tr><td colspan="5">No schedules yet. Open a task under <a href="/">Repositories</a> and choose <strong>Schedule this task</strong>.</td></tr>
+  {% endfor %}
+</table>
+{% endblock %}

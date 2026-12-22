@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block title %}Schedule {{ task.name }} · {{ repo.name }} · {{ app_name }}{% endblock %}
+{% block content %}
+<div class="crumbs"><a href="/">Repositories</a> › <a href="/repos/{{ repo.name | urlencode }}">{{ repo.name }}</a> › <a href="/repos/{{ repo.name | urlencode }}/tasks/{{ task.name | urlencode }}">{{ task.name }}</a> › Schedule</div>
+<h1>Schedule {{ task.name }}</h1>
+<p>{{ task.description }}</p>
+<p class="muted">A worker queues a run at each time. The first run is at the next time that comes, never at once.</p>
+{% if not workers %}{% with effect = "schedules queue nothing" %}{% include "_no_worker.html" %}{% endwith %}{% endif %}
+{% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+{% if task.rules %}
+<div class="notes"><strong>Rules</strong><ul>{% for rule in task.rules %}<li>{{ rule }}</li>{% endfor %}</ul></div>
+{% endif %}
+{% with submit = "Create schedule" %}{% include "_schedule_form.html" %}{% endwith %}
+{% endblock %}

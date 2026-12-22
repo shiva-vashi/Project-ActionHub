@@ -1,0 +1,8 @@
+{# A schedule's last run and its result, and the last time it queued nothing if that's more recent. #}
+{% if schedule.last_run %}{% with run = schedule.last_run %}{% include "_run_line.html" %}{% endwith %}
+{%- elif schedule.last_run_at %}Queued {{ local_time(schedule.last_run_at) }}; <span class="muted">its record was deleted since</span>
+{%- else %}<span class="muted">None yet</span>
+{%- endif %}
+{% if schedule.skipped_since_last_run or show_skip %}{% if schedule.skipped %}
+<div class="skip{% if schedule.skipped.kind == "invalid" %} bad{% endif %}">Skipped {{ local_time(schedule.skipped.at) }}: {{ schedule.skipped.reason }}</div>
+{% endif %}{% endif %}

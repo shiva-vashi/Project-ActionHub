@@ -7,7 +7,7 @@ and this keeps the store safe to share between threads.
 
 import json
 import sqlite3
-from collections.abc import Collection, Iterator, Sequence
+from collections.abc import Callable, Collection, Iterator, Sequence
 from contextlib import closing, contextmanager
 from datetime import timedelta
 from pathlib import Path
@@ -28,6 +28,10 @@ LOCK_FREE = (
     " WHERE holder.status = 'running' AND holder.lock_key = task_runs.lock_key))"
 )
 DISPATCH_ORDER = "priority DESC, created_at, rowid"
+
+# Other changes to store with a new run, given the connection and the run's ID: all or nothing, so an exception stores
+# neither them nor the run.
+type AlongWith = Callable[[sqlite3.Connection, str], None]
 
 
 class RunStore:
@@ -65,8 +69,11 @@ class RunStore:
         exclusive: bool = False,
         lock_key: str = "",
         dry_run: bool = False,
+        along_with: AlongWith | None = None,
     ) -> RunRecord:
-        with self._connect() as conn:
+        with self._connect() as conn, transaction(conn, immediate=True):
+            if along_with is not None:
+                along_with(conn, run_id)
             conn.execute(
                 "INSERT INTO task_runs (run_id, task, params, scope, tracking_id, source, priority, status, exclusive,"
                 " lock_key, dry_run, max_attempts, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",

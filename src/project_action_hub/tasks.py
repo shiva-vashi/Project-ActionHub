@@ -9,6 +9,8 @@ queue_repo_task() queues a run of one of them (the repo-task task), repo_progres
 repo_output_tail() and repo_output_text() read what its command printed. repo_runs(), last_repo_runs() and
 last_task_runs() find a repository's latest runs, queued ones included. worker_count() says whether queued runs will
 start, and an interface calls record_dead_runs() before it reads runs, so none that died shows as running.
+create_schedule(), schedules(), get_schedule(), change_schedule() and delete_schedule() manage the schedules, whose runs
+the worker queues; check_timing() reads when one runs, and schedule_of() finds the one that queued a run.
 send_test_alerts() needs only the config, from read_config().
 """
 
@@ -22,9 +24,12 @@ import time
 import uuid
 from collections.abc import Collection, Iterator, Mapping, Sequence
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, replace
+from datetime import datetime
 from pathlib import Path
 from typing import Any
+
+from pydantic import ValidationError
 
 from project_action_hub.bootstrap import (
     WEBHOOK_TIMEOUT_SECONDS,
@@ -32,16 +37,18 @@ from project_action_hub.bootstrap import (
     build_repo_catalog,
     build_repo_run_store,
     build_repo_run_tools,
+    build_schedule_store,
     build_webhook_sender,
 )
 from project_action_hub.core.clock import Clock
 from project_action_hub.core.config import LoadedConfig, load_config
 from project_action_hub.core.config.loader import CONFIG_DIR_VARIABLE, DEFAULT_ENVIRONMENT, ENVIRONMENT_VARIABLE
 from project_action_hub.core.db import MigrationSource, database_path
-from project_action_hub.core.exceptions import ConfigError, OutputNotFoundError
+from project_action_hub.core.exceptions import AppError, ConfigError, OutputNotFoundError
 from project_action_hub.core.logging import LogContext, configure_logging, configure_run_logging
 from project_action_hub.core.tasking import (
     EXIT_BUSY,
+    AlongWith,
     Dispatcher,
     Engine,
     InvalidRequestError,
@@ -57,6 +64,7 @@ from project_action_hub.core.tasking import (
 )
 from project_action_hub.core.tasking.locks import CONSOLE_WORKER_PREFIX, WORKER_LOCK_WAIT_SECONDS, FileLock
 from project_action_hub.ops import repo_tasks
+from project_action_hub.ops import schedules as schedule_ops
 from project_action_hub.ops.alerts import AlertTestResult, send_test
 from project_action_hub.ops.repo_tasks import (
     REPO_TASK,
@@ -67,6 +75,7 @@ from project_action_hub.ops.repo_tasks import (
     output_text,
     run_repo_task,
 )
+from project_action_hub.ops.schedules import Day, Every, Schedule, ScheduleQueuer, SkipKind, Timing
 from project_action_hub.services.files import TextTail
 from project_action_hub.services.repos import Repo, RepoCatalog, RepoTask
 
@@ -78,16 +87,28 @@ __all__ = [
     "RUN_CLAIMED_COMMAND",
     "AlertTestResult",
     "App",
+    "Day",
+    "Every",
     "OutputStream",
     "Repo",
     "RepoRunProgress",
     "RepoTask",
+    "Schedule",
+    "ScheduleState",
+    "SkipKind",
     "TextTail",
+    "Timing",
     "backup_database",
+    "change_schedule",
+    "check_timing",
     "child_command",
     "child_environment",
+    "create_schedule",
+    "delete_schedule",
+    "get_schedule",
     "last_repo_runs",
     "last_task_runs",
+    "local_time",
     "open_app",
     "queue_repo_task",
     "read_config",
@@ -99,6 +120,8 @@ __all__ = [
     "run_claimed",
     "run_here",
     "run_worker",
+    "schedule_of",
+    "schedules",
     "send_test_alerts",
     "wait_for",
     "worker_command",
@@ -109,10 +132,12 @@ REGISTRY = TaskRegistry()
 
 # Schema changes of features that keep their own tables, applied after the core's when the engine opens:
 #     MigrationSource("<feature>", files("project_action_hub.ops.<feature>") / "migrations")
-MIGRATIONS: tuple[MigrationSource, ...] = (repo_tasks.MIGRATIONS,)
+MIGRATIONS: tuple[MigrationSource, ...] = (repo_tasks.MIGRATIONS, schedule_ops.MIGRATIONS)
 
 RUN_CLAIMED_COMMAND = "run-claimed"
 RUN_START_SECONDS = 30.0  # a claimed run's process may take this long to start before record_dead_runs() gives it up
+SCHEDULE_SOURCE = "schedule:"  # the source of a run a schedule queued: this and the schedule's ID
+SCHEDULE_STOP_SECONDS = 10.0  # a stopping worker gives the schedule it's queueing this long
 OUTPUT_TAIL_LINES, OUTPUT_TAIL_BYTES = 200, 64 * 1024  # how much of an output file repo_output_tail() reads
 
 
@@ -187,21 +212,15 @@ def queue_repo_task(  # noqa: PLR0913 - one keyword per request option
     priority: int | None = None,
     dry_run: bool = False,
     source: str = "",
+    along_with: AlongWith | None = None,
 ) -> RunRecord:
     """Queue a run of the onboarded repository `repo`'s task `task`. Raises RepoNotFoundError, UnknownTaskError or
     InvalidRequestError; nothing is stored then. Runs of the repository's exclusive tasks share a lock key, so a
     queued one takes no slot while another is running. The run may start tasks.max_attempts times, or as often as the
-    task declares when that's more; whether a failure uses them is decided when it happens (ops.repo_tasks.runner)."""
-    entry = app.repos.get(repo)
-    if entry.manifest is None:
-        raise InvalidRequestError(f"{repo}'s manifest can't be used: {'; '.join(entry.problems)}")
-    spec = entry.task(task)
+    task declares when that's more; whether a failure uses them is decided when it happens (ops.repo_tasks.runner).
+    `along_with` changes other tables in the transaction that stores the run."""
     values = dict(inputs or {})
-    contract = app.repos.validator()
-    problems = contract.input_problems(spec.inputs, values)
-    if problems:
-        raise InvalidRequestError(f"Invalid inputs for {repo} {task}: {'; '.join(problems)}")
-    contract.build_argv(entry.manifest, task, values, dry_run=dry_run)
+    spec = _check_repo_task(app, repo, task, values, dry_run=dry_run)
     params = {"repo": repo, "task": task, "inputs": values}
     return app.queue.submit(
         REPO_TASK,
@@ -213,7 +232,22 @@ def queue_repo_task(  # noqa: PLR0913 - one keyword per request option
         lock_key=f"repo:{repo}" if spec.exclusive else "",
         max_attempts=max(app.config.settings.tasks.max_attempts, spec.retry.max_attempts or 0),
         allow_internal=True,
+        along_with=along_with,
     )
+
+
+def _check_repo_task(app: App, repo: str, task: str, values: Mapping[str, Any], *, dry_run: bool) -> RepoTask:
+    """The repository's task, once the request fits it. Raises like queue_repo_task()."""
+    entry = app.repos.get(repo)
+    if entry.manifest is None:
+        raise InvalidRequestError(f"{repo}'s manifest can't be used: {'; '.join(entry.problems)}")
+    spec = entry.task(task)
+    contract = app.repos.validator()
+    problems = contract.input_problems(spec.inputs, values)
+    if problems:
+        raise InvalidRequestError(f"Invalid inputs for {repo} {task}: {'; '.join(problems)}")
+    contract.build_argv(entry.manifest, task, values, dry_run=dry_run)
+    return spec
 
 
 def repo_progress(app: App, run_id: str, *, log_limit: int | None = None) -> RepoRunProgress | None:
@@ -262,6 +296,150 @@ def _repo_run_dir(app: App, run: RunRecord) -> Path:
     if run.task != REPO_TASK:
         raise OutputNotFoundError(f"Run {run.run_id} isn't a repository task run, so it has no output files")
     return app.config.paths.output_dir / run.run_id
+
+
+# Schedules
+
+
+@dataclass(frozen=True)
+class ScheduleState:
+    """A schedule, and why it can't queue a run as the repositories were last read; "" when it can."""
+
+    schedule: Schedule
+    problem: str
+
+    def as_dict(self) -> dict[str, Any]:
+        """JSON-ready values, the same for the console and the API. `when` says the times in words."""
+        return {
+            **asdict(self.schedule),
+            "timing": self.schedule.timing.model_dump(mode="json"),
+            "when": self.schedule.timing.describe(),
+            "enabled": self.schedule.enabled,
+            "problem": self.problem,
+        }
+
+
+def check_timing(values: Mapping[str, Any]) -> Timing:
+    """When a schedule runs: `every` (hourly, daily or weekly) with its `minute`, `at` or `days`. Raises
+    InvalidRequestError naming what's wrong."""
+    try:
+        return Timing.model_validate(dict(values))
+    except ValidationError as exc:
+        messages = [(error["loc"], error["msg"].removeprefix("Value error, ")) for error in exc.errors()]
+        problems = "; ".join(f"{'.'.join(map(str, where))}: {what}" if where else what for where, what in messages)
+        raise InvalidRequestError(f"Invalid times: {problems}") from exc
+
+
+def create_schedule(  # noqa: PLR0913 - one keyword per schedule option
+    app: App,
+    repo: str,
+    task: str,
+    inputs: Mapping[str, Any] | None = None,
+    *,
+    timing: Timing,
+    ctx: LogContext,
+    dry_run: bool = False,
+    enabled: bool = True,
+) -> ScheduleState:
+    """Have the worker queue runs of the repository `repo`'s task `task` at the times of `timing`, the first one after
+    now. The request is checked, and refused, as queue_repo_task() does."""
+    values = dict(inputs or {})
+    _check_repo_task(app, repo, task, values, dry_run=dry_run)
+    schedule = build_schedule_store(app.config, clock=app.engine.clock).create(
+        repo=repo, task=task, inputs=values, dry_run=dry_run, timing=timing, enabled=enabled
+    )
+    ctx.info(f"Created schedule {schedule.schedule_id}: {repo} {task}, {timing.describe()}", "schedule.created")
+    return ScheduleState(schedule, "")
+
+
+def schedules(app: App) -> list[ScheduleState]:
+    """Every schedule, by repository and task."""
+    return [_state(app, schedule) for schedule in build_schedule_store(app.config, clock=app.engine.clock).all()]
+
+
+def get_schedule(app: App, schedule_id: int) -> ScheduleState:
+    """Raises ScheduleNotFoundError."""
+    return _state(app, build_schedule_store(app.config, clock=app.engine.clock).get(schedule_id))
+
+
+def change_schedule(  # noqa: PLR0913 - one keyword per schedule option
+    app: App,
+    schedule_id: int,
+    *,
+    ctx: LogContext,
+    inputs: Mapping[str, Any] | None = None,
+    dry_run: bool | None = None,
+    timing: Timing | None = None,
+    enabled: bool | None = None,
+) -> ScheduleState:
+    """Change what's given; `enabled` pauses or resumes it. Its next run is then the first one due after now, so no
+    change ever starts a run at once. New inputs or a new dry-run setting are checked as queue_repo_task() does; one
+    that can't run any more can still be paused, resumed or given other times. Raises ScheduleNotFoundError too."""
+    store = build_schedule_store(app.config, clock=app.engine.clock)
+    if inputs is not None or dry_run is not None:
+        old = store.get(schedule_id)
+        _check_repo_task(
+            app,
+            old.repo,
+            old.task,
+            old.inputs if inputs is None else inputs,
+            dry_run=old.dry_run if dry_run is None else dry_run,
+        )
+    schedule = store.update(schedule_id, inputs=inputs, dry_run=dry_run, timing=timing, enabled=enabled)
+    state = "on" if schedule.enabled else "paused"
+    ctx.info(f"Changed schedule {schedule_id}: {schedule.timing.describe()}, {state}", "schedule.changed")
+    return _state(app, schedule)
+
+
+def delete_schedule(app: App, schedule_id: int, *, ctx: LogContext) -> Schedule:
+    """Delete the schedule; its runs stay. Raises ScheduleNotFoundError."""
+    schedule = build_schedule_store(app.config, clock=app.engine.clock).delete(schedule_id)
+    ctx.info(f"Deleted schedule {schedule_id}: {schedule.repo} {schedule.task}", "schedule.deleted")
+    return schedule
+
+
+def schedule_of(run: RunRecord) -> int | None:
+    """The ID of the schedule that queued the run, which may be deleted by now; None when something else did."""
+    number = run.source.removeprefix(SCHEDULE_SOURCE)
+    return int(number) if number != run.source and number.isdecimal() else None
+
+
+def local_time(app: App, moment: str) -> datetime:
+    """A stored time in this machine's local time, as schedules use it."""
+    return app.engine.clock.local(datetime.fromisoformat(moment))
+
+
+def _state(app: App, schedule: Schedule) -> ScheduleState:
+    try:
+        _check_repo_task(app, schedule.repo, schedule.task, schedule.inputs, dry_run=schedule.dry_run)
+    except AppError as exc:
+        return ScheduleState(schedule, str(exc))
+    return ScheduleState(schedule, "")
+
+
+def build_schedule_queuer(app: App, ctx: LogContext) -> ScheduleQueuer:
+    """What the worker queues the due schedules' runs with. It reads the repositories again first, in a catalog of its
+    own, so a manifest changed since the worker started counts."""
+    own = replace(app, repos=build_repo_catalog(app.config, clock=app.engine.clock))
+
+    def queue(schedule: Schedule, log: LogContext, along_with: AlongWith) -> RunRecord:
+        return queue_repo_task(
+            own,
+            schedule.repo,
+            schedule.task,
+            schedule.inputs,
+            ctx=log,
+            dry_run=schedule.dry_run,
+            source=f"{SCHEDULE_SOURCE}{schedule.schedule_id}",
+            along_with=along_with,
+        )
+
+    return ScheduleQueuer(
+        store=build_schedule_store(app.config, clock=app.engine.clock), refresh=own.repos.reload, queue=queue, log=ctx
+    )
+
+
+# Workers and runs
 
 
 def worker_count(app: App) -> int:
@@ -329,13 +507,15 @@ def child_environment(config: LoadedConfig, environ: Mapping[str, str] | None = 
 
 
 def run_worker(app: App, stop: threading.Event, *, ctx: LogContext, command: Sequence[str] | None = None) -> None:
-    """Start queued runs, each in its own process, and send the alerts of runs that ended, until `stop` is set. Runs
-    still going then keep running and record their own result."""
+    """Queue the runs of due schedules, start queued runs, each in its own process, and send the alerts of runs that
+    ended, until `stop` is set. Runs still going then keep running and record their own result."""
     launcher = SubprocessLauncher(list(command or child_command()), env=child_environment(app.config))
     alerts = build_alert_delivery(app.config, log=ctx, clock=app.engine.clock)
+    due = build_schedule_queuer(app, ctx)
     try:
-        Dispatcher(engine=app.engine, launcher=launcher, log=ctx, on_tick=(alerts.tick,)).run_forever(stop)
+        Dispatcher(engine=app.engine, launcher=launcher, log=ctx, on_tick=(due.tick, alerts.tick)).run_forever(stop)
     finally:
+        due.stop(SCHEDULE_STOP_SECONDS)
         alerts.stop(WEBHOOK_TIMEOUT_SECONDS)
 
 

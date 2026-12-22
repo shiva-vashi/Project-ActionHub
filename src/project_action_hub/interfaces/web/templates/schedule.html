@@ -1,0 +1,38 @@
+{% extends "base.html" %}
+{% block title %}Schedule of {{ schedule.task }} · {{ schedule.repo }} · {{ app_name }}{% endblock %}
+{% block content %}
+<div class="crumbs"><a href="/schedules">Schedules</a> · <a href="/repos/{{ schedule.repo | urlencode }}">{{ schedule.repo }}</a> › <a href="/repos/{{ schedule.repo | urlencode }}/tasks/{{ schedule.task | urlencode }}">{{ schedule.task }}</a></div>
+<div class="page-head">
+  <h1>Schedule of {{ schedule.repo }} · {{ schedule.task }}</h1>
+  <div class="badges">
+    {% if schedule.enabled %}<span class="badge ok">on</span>{% else %}<span class="badge warn">paused</span>{% endif %}
+    {% if schedule.dry_run %}<span class="badge">dry run</span>{% endif %}
+    {% if problem %}<span class="badge bad">problem</span>{% endif %}
+  </div>
+</div>
+{% if problem %}<div class="error"><p>It queues nothing until this is fixed: {{ problem }}</p></div>{% endif %}
+{% if not workers %}{% with effect = "schedules queue nothing" %}{% include "_no_worker.html" %}{% endwith %}{% endif %}
+<table>
+  <tr><th>When</th><td>{{ schedule.timing.describe() }} (this computer's local time)</td></tr>
+  <tr><th>Next run</th><td>{% include "_schedule_state.html" %}</td></tr>
+  <tr><th>Last run</th><td>{% with show_skip = true %}{% include "_schedule_last.html" %}{% endwith %}</td></tr>
+</table>
+<div class="actions">
+  {% include "_schedule_switch.html" %}
+  <details class="delete"><summary>Delete…</summary>
+    <form method="post" action="/schedules/{{ schedule.schedule_id }}/delete"><p>Its runs stay. This can't be undone.</p><button type="submit">Delete schedule</button></form></details>
+</div>
+{% if task %}
+<h2>Change it</h2>
+<p class="muted">Saving never starts a run at once: the next run is at the first time that comes after it.</p>
+{% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+{% if notes %}<div class="notes repeat" role="status"><ul>{% for note in notes %}<li>{{ note }}</li>{% endfor %}</ul></div>{% endif %}
+{% if task.rules %}
+<div class="notes"><strong>Rules</strong><ul>{% for rule in task.rules %}<li>{{ rule }}</li>{% endfor %}</ul></div>
+{% endif %}
+{% with submit = "Save" %}{% include "_schedule_form.html" %}{% endwith %}
+{% else %}
+<h2>Inputs</h2>
+<pre>{{ inputs }}</pre>
+{% endif %}
+{% endblock %}

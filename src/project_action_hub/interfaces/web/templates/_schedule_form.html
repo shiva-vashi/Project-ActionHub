@@ -1,0 +1,38 @@
+{# When a schedule runs and with which inputs. Every time field shows without JavaScript; app.js hides those that don't
+   belong to the chosen [name=every], and the server reads only the ones that do. #}
+<form class="panel" method="post" action="{{ action }}">
+  <h2>When it runs</h2>
+  <p class="muted">In this computer's local time: {{ now.strftime("%a %Y-%m-%d %H:%M") }} now ({{ now.tzname() }}).</p>
+  <div class="field">
+    <label for="every">How often</label>
+    <select id="every" name="every" data-every>
+      {% for value, text in (("hourly", "Every hour"), ("daily", "Every day"), ("weekly", "On chosen days of the week")) %}
+      <option value="{{ value }}" {% if form.every == value %}selected{% endif %}>{{ text }}</option>
+      {% endfor %}
+    </select>
+  </div>
+  <div class="field" data-for="hourly">
+    <label for="minute">Minute <span class="help">Every hour: the minute of the hour, 0 to 59.</span></label>
+    <input id="minute" name="minute" type="number" min="0" max="59" step="1" value="{{ form.minute }}">
+  </div>
+  <div class="field" data-for="weekly">
+    <fieldset>
+      <legend>Days</legend>
+      <div class="days">
+      {% for day in days %}
+        <label class="check"><input type="checkbox" name="day" value="{{ day }}" {% if day in form.days %}checked{% endif %}> {{ day | capitalize }}</label>
+      {% endfor %}
+      </div>
+    </fieldset>
+  </div>
+  <div class="field" data-for="daily weekly">
+    <label for="at">Time <span class="help">On the day the clocks change, it still runs once.</span></label>
+    <input id="at" name="at" type="time" value="{{ form.at }}">
+  </div>
+  <h2>Inputs</h2>
+  {% include "_fields.html" %}
+  {% if task.supports_dry_run %}
+  <label class="check"><input type="checkbox" name="dry_run" value="true" {% if form.dry_run %}checked{% endif %}> Dry run: change nothing</label>
+  {% endif %}
+  <div class="actions"><button class="primary" type="submit">{{ submit }}</button></div>
+</form>

@@ -13,6 +13,7 @@ from project_action_hub.core.tasking import AlertOutbox, TaskContext
 from project_action_hub.core.tasking.engine import LOCKS_DIR
 from project_action_hub.ops.alerts import AlertDelivery
 from project_action_hub.ops.repo_tasks import RepoRunStore, RepoRunTools
+from project_action_hub.ops.schedules import ScheduleStore
 from project_action_hub.services.commands import ProcessRunner
 from project_action_hub.services.files import LocalFiles
 from project_action_hub.services.repos import RepoCatalog, load_validator, read_snapshot
@@ -49,6 +50,10 @@ def build_repo_catalog(config: LoadedConfig, *, clock: Clock | None = None) -> R
 
 def build_repo_run_store(config: LoadedConfig, *, clock: Clock | None = None) -> RepoRunStore:
     return RepoRunStore(database_path(config.paths.metadata_dir), clock or SystemClock())
+
+
+def build_schedule_store(config: LoadedConfig, *, clock: Clock | None = None) -> ScheduleStore:
+    return ScheduleStore(database_path(config.paths.metadata_dir), clock or SystemClock())
 
 
 def build_repo_run_tools(ctx: TaskContext, repo: str) -> RepoRunTools:

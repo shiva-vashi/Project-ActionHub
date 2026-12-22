@@ -36,3 +36,7 @@ class RepoCatalogError(AppError):
 
 class RepoNotFoundError(AppError):
     """No onboarded repository has the given name."""
+
+
+class ScheduleNotFoundError(AppError):
+    """No schedule has the given ID."""

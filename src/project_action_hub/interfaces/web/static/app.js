@@ -1,4 +1,5 @@
 // ActionHub's web UI: the theme toggle, the Runs page's refresh, and live progress and output on a run's page.
+// A schedule's form shows only the time fields its frequency uses.
 (function () {
   "use strict";
 
@@ -38,6 +39,20 @@
       if (!Array.from(document.querySelectorAll("[data-hold-reload]")).some(inUse)) { window.location.reload(); }
     }, Number(reloading.dataset.reloadMs));
   }
+
+  // A schedule's form: [data-for] names the frequencies a field is for.
+  document.querySelectorAll("[data-every]").forEach(function (every) {
+    function show() {
+      every.form.querySelectorAll("[data-for]").forEach(function (field) {
+        field.hidden = field.dataset.for.split(" ").indexOf(every.value) < 0;
+        // A hidden field isn't sent, and can't stop the form with a value the user no longer sees.
+        field.querySelectorAll("input").forEach(function (input) { input.disabled = field.hidden; });
+      });
+    }
+    every.addEventListener("change", show);
+    window.addEventListener("pageshow", show);  // the browser may have restored another choice
+    show();
+  });
 
   // Output: each stream's box starts at its end, where the latest lines are. A page that reloads itself (below) keeps
   // which streams are open and where each [data-keep] box was scrolled to, for this tab only.

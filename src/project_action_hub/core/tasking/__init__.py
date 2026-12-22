@@ -21,6 +21,7 @@ from project_action_hub.core.tasking.executor import (
 from project_action_hub.core.tasking.models import RunRecord, RunStatus, StepRecord, StepStatus
 from project_action_hub.core.tasking.queue import InvalidRequestError, TaskQueue
 from project_action_hub.core.tasking.registry import NoParams, TaskRegistry, TaskSpec
+from project_action_hub.core.tasking.store import AlongWith
 
 __all__ = [
     "EXIT_BUSY",
@@ -29,6 +30,7 @@ __all__ = [
     "EXIT_FAILED",
     "EXIT_OK",
     "AlertOutbox",
+    "AlongWith",
     "Dispatcher",
     "Engine",
     "InvalidRequestError",
