@@ -33,6 +33,7 @@
       {% if task.supports_dry_run %}<span class="badge info">dry run</span>{% endif %}
       {% if task.prints_only %}<span class="badge">prints only</span>{% endif %}
     </div>
+    {% with run = last_runs.get(task.name) %}{% include "_last_run.html" %}{% endwith %}
   </article>
   {% endfor %}
 </div>

@@ -1,0 +1,2 @@
+{# A card's last run. Finished runs are deleted after tasks.history_keep_days, so none doesn't mean it never ran. #}
+<p class="last-run muted">{% if run %}Last run: {% include "_run_line.html" %}{% else %}No recent runs{% endif %}</p>

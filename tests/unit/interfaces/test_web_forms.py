@@ -14,6 +14,8 @@ from project_action_hub.interfaces.web.forms import (
     Field,
     fields_for,
     parse_inputs,
+    posted_inputs,
+    prefill,
 )
 
 SCHEMA: dict[str, Any] = {
@@ -135,3 +137,81 @@ def test_parse_inputs_names_every_unreadable_value() -> None:
 
 def test_field_shown_returns_what_was_entered() -> None:
     assert (field("name").shown({"name": "typed"}), field("tone").shown({})) == ("typed", "")
+
+
+def test_posted_inputs_keeps_inputs_apart_from_run_options() -> None:
+    # Arrange
+    form = {"input.priority": "high", "priority": "5", "input.input.x": "nested", "dry_run": "true"}
+
+    # Act / Assert
+    assert posted_inputs(form) == {"priority": "high", "input.x": "nested"}
+    assert field("name").form_name == "input.name"
+
+
+def test_prefill_is_read_back_as_the_same_inputs() -> None:
+    # Arrange
+    inputs: dict[str, Any] = {
+        "name": "Temples",
+        "tone": "calm",
+        "count": 4,
+        "ratio": 0.5,
+        "overwrite": True,
+        "upload": False,
+        "tags": ["x", "y"],
+        "sizes": [1, 2],
+        "level": 2,
+    }
+
+    # Act
+    filled = prefill(fields_for(SCHEMA), inputs)
+
+    # Assert
+    assert parse_inputs(fields_for(SCHEMA), filled.values) == inputs
+    assert (filled.removed, filled.changed) == ((), ())
+
+
+def test_prefill_whole_number_stored_as_a_fraction_is_entered_whole() -> None:
+    assert prefill(fields_for(SCHEMA), {"count": 4.0, "sizes": [2.0]}).values == {"count": "4", "sizes": "2"}
+
+
+def test_prefill_names_the_inputs_the_task_no_longer_has() -> None:
+    # Act
+    filled = prefill(fields_for(SCHEMA), {"name": "n", "old": 1, "older": [2]})
+
+    # Assert
+    assert (filled.values, filled.removed) == ({"name": "n"}, ("old", "older"))
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        pytest.param("name", " padded ", id="outer-spaces"),
+        pytest.param("name", "two\nlines", id="line-break-in-a-text-box"),
+        pytest.param("name", "", id="empty-text"),
+        pytest.param("name", 5, id="type-changed-to-text"),
+        pytest.param("count", "many", id="type-changed-to-number"),
+        pytest.param("tone", "loud", id="choice-gone"),
+        pytest.param("tags", ["a", "", "b"], id="empty-item"),
+        pytest.param("tags", ["a\nb"], id="line-break-in-an-item"),
+        pytest.param("tags", [], id="empty-array"),
+        pytest.param("tags", "ab", id="type-changed-to-array"),
+        pytest.param("overwrite", False, id="false-for-a-box-without-a-default"),
+    ],
+)
+def test_prefill_value_the_form_cant_give_back_is_left_out_and_named(name: str, value: object) -> None:
+    # Act
+    filled = prefill(fields_for(SCHEMA), {name: value})
+
+    # Assert
+    assert (filled.values, filled.changed) == ({}, (name,))
+
+
+def test_prefill_default_that_cant_be_entered_needs_no_note() -> None:
+    # Arrange
+    schema = {"properties": {"force": {"type": "boolean", "description": "Force", "default": False}}}
+
+    # Act
+    filled = prefill(fields_for(schema), {"force": False})
+
+    # Assert
+    assert (filled.values, filled.changed) == ({}, ())

@@ -6,7 +6,8 @@ wires services to an ops feature; the work itself lives in ops/.
 The interfaces never touch the engine directly: they call open_app() and then the App's queue, run_here(),
 wait_for(), run_worker() or backup_database(). The App's repos lists the onboarded repositories and their tasks;
 queue_repo_task() queues a run of one of them (the repo-task task), repo_progress() reads how far it got, and
-repo_output_tail() and repo_output_text() read what its command printed. worker_count() says whether queued runs will
+repo_output_tail() and repo_output_text() read what its command printed. repo_runs(), last_repo_runs() and
+last_task_runs() find a repository's latest runs, queued ones included. worker_count() says whether queued runs will
 start, and an interface calls record_dead_runs() before it reads runs, so none that died shows as running.
 """
 
@@ -18,7 +19,7 @@ import sys
 import threading
 import time
 import uuid
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
@@ -41,6 +42,7 @@ from project_action_hub.core.tasking import (
     Engine,
     InvalidRequestError,
     RunRecord,
+    RunStatus,
     SubprocessLauncher,
     TaskContext,
     TaskQueue,
@@ -52,6 +54,7 @@ from project_action_hub.core.tasking import (
 from project_action_hub.core.tasking.locks import CONSOLE_WORKER_PREFIX, WORKER_LOCK_WAIT_SECONDS, FileLock
 from project_action_hub.ops import repo_tasks
 from project_action_hub.ops.repo_tasks import (
+    REPO_TASK,
     OutputStream,
     RepoRunProgress,
     RepoTaskParams,
@@ -77,6 +80,8 @@ __all__ = [
     "backup_database",
     "child_command",
     "child_environment",
+    "last_repo_runs",
+    "last_task_runs",
     "open_app",
     "queue_repo_task",
     "read_config",
@@ -84,6 +89,7 @@ __all__ = [
     "repo_output_tail",
     "repo_output_text",
     "repo_progress",
+    "repo_runs",
     "run_claimed",
     "run_here",
     "run_worker",
@@ -97,8 +103,6 @@ REGISTRY = TaskRegistry()
 # Schema changes of features that keep their own tables, applied after the core's when the engine opens:
 #     MigrationSource("<feature>", files("project_action_hub.ops.<feature>") / "migrations")
 MIGRATIONS: tuple[MigrationSource, ...] = (repo_tasks.MIGRATIONS,)
-
-REPO_TASK = "repo-task"
 
 RUN_CLAIMED_COMMAND = "run-claimed"
 RUN_START_SECONDS = 30.0  # a claimed run's process may take this long to start before record_dead_runs() gives it up
@@ -206,6 +210,24 @@ def queue_repo_task(  # noqa: PLR0913 - one keyword per request option
 def repo_progress(app: App, run_id: str, *, log_limit: int | None = None) -> RepoRunProgress | None:
     """How far a repository task run got, or None for any other run, or one that hasn't started."""
     return build_repo_run_store(app.config, clock=app.engine.clock).get(run_id, log_limit=log_limit)
+
+
+def repo_runs(
+    app: App, repo: str, task: str | None = None, *, statuses: Collection[RunStatus] = (), limit: int
+) -> list[RunRecord]:
+    """The latest runs of the repository `repo`, or of its task `task`, newest first: queued and running ones too,
+    unless `statuses` names the ones wanted. The repository needn't be onboarded any more."""
+    return build_repo_run_store(app.config, clock=app.engine.clock).runs(repo, task, statuses=statuses, limit=limit)
+
+
+def last_repo_runs(app: App, repos: Sequence[str]) -> dict[str, RunRecord]:
+    """Repository → its latest run, whatever its status. One without runs is left out."""
+    return build_repo_run_store(app.config, clock=app.engine.clock).last_by_repo(repos)
+
+
+def last_task_runs(app: App, repo: str, repo_tasks: Sequence[str]) -> dict[str, RunRecord]:
+    """Task → its latest run, whatever its status, for the given tasks of `repo`. One without runs is left out."""
+    return build_repo_run_store(app.config, clock=app.engine.clock).last_by_task(repo, repo_tasks)
 
 
 def repo_output_tail(

@@ -6,6 +6,9 @@
 <div class="crumbs"><a href="/runs">Runs</a>{% if repo %} · <a href="/repos/{{ repo[0] | urlencode }}">{{ repo[0] }}</a> › <a href="/repos/{{ repo[0] | urlencode }}/tasks/{{ repo[1] | urlencode }}">{{ repo[1] }}</a>{% endif %}</div>
 <h1>{{ run_title(run) }} <span class="status {{ run.status }}">{{ run.status }}</span></h1>
 <div class="actions">
+{% if can_repeat %}
+<a class="button" href="/repos/{{ repo[0] | urlencode }}/tasks/{{ repo[1] | urlencode }}?from={{ run.run_id | urlencode }}">Run again</a>
+{% endif %}
 {% if not run.finished %}
 <form class="inline" method="post" action="/runs/{{ run.run_id }}/cancel"><button type="submit">Cancel</button></form>
 {% endif %}

@@ -1,0 +1,3 @@
+{# One run in short: its status and when, linking to its page. #}
+<a href="/runs/{{ run.run_id | urlencode }}"><span class="status {{ run.status }}">{{ run.status }}</span> {{ run_when(run) }}</a>
+{%- if run.dry_run %} <span class="badge">dry run</span>{% endif %}

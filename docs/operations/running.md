@@ -117,15 +117,15 @@ JSON over HTTP; FastAPI's docs are at `/docs`.
 `project-action-hub web` serves a portal with a sidebar (the pages, and each onboarded repository with a green or red
 dot) and a light and a dark theme. It follows the system's theme until you pick one with the button at the foot of the
 sidebar; the choice is kept in the browser. Above that button, every page says how many workers are running. A click
-anywhere on a repository's or a task's card opens it.
+anywhere on a repository's or a task's card opens it, except on its last run, which opens that run.
 
 | Page | Shows |
 |---|---|
-| `/` | a card per onboarded repository: whether its manifest is usable, its task count and its problems. **Reload** reads `repos.json` and the manifests again |
-| `/repos/<repo>` | the repository's tasks, grouped by category (tasks without one under *Other*), with badges for exclusive, dry-run and prints-only tasks |
-| `/repos/<repo>/tasks/<task>` | the task's form, made from its inputs schema (below); **Queue run** queues it and opens its run |
-| `/runs` | running, queued and recent runs (it refreshes every 10 s), and a form to queue any registered task with JSON inputs |
-| `/runs/<run_id>` | one run with its steps, a cancel button and a priority form; for a repository task, its live progress and output |
+| `/` | a card per onboarded repository: whether its manifest is usable, its task count, its problems and its last run. **Reload** reads `repos.json` and the manifests again |
+| `/repos/<repo>` | the repository's tasks, grouped by category (tasks without one under *Other*), with badges for exclusive, dry-run and prints-only tasks, and each task's last run |
+| `/repos/<repo>/tasks/<task>` | the task's form, made from its inputs schema (below); **Queue run** queues it and opens its run. Below it, the task's last 5 runs |
+| `/runs` | running, queued and recent runs (it refreshes every 10 s), which you can [filter](#finding-runs), and a form to queue any registered task with JSON inputs |
+| `/runs/<run_id>` | one run with its steps, a cancel button and a priority form; for a repository task, its live progress and output, and [**Run again**](#running-a-task-again) |
 | `/runs/<run_id>/output/<stdout or stderr>` | everything a repository task's command printed to that stream, as plain text |
 
 The web UI only queues runs. While no worker is running, the **Runs** page and the page of a queued run say so, with the
@@ -150,7 +150,11 @@ A task's form has one field per input, required inputs first and marked `*`:
 
 Each field shows the input's description and default. An optional field left empty is left out, so the app's own
 default applies. The task's `x-rules` show as notes above the form, and a **Dry run** box appears when the task
-supports one. Inputs that don't fit the task show the form again with the reason and what you entered.
+supports one. **Priority of this run** is optional: queued runs with a higher number start first, and an empty one
+means `0`. Inputs that don't fit the task show the form again with the reason and what you entered.
+
+An input may be called `priority` or `dry_run`: the form posts inputs as `input.<name>`, apart from the run's own
+`priority` and `dry_run`.
 
 A repository task's run page shows its progress: a done/total bar, its items with their status and errors, the
 latest 200 log lines and, once the command has ended, its outcome and exit code. While the run is queued or running
@@ -174,6 +178,33 @@ A retry starts both files afresh, so they hold the latest attempt's output.
 Forms are accepted only from the UI's own origin (`Origin` or `Referer` in `server.allowed_hosts`). The UI has no
 sign-in, so it only listens on this machine; to reach it from elsewhere, put it behind a reverse proxy that
 authenticates.
+
+### Running a task again
+
+**Run again** on a repository task run's page opens the task's form filled in with that run's inputs and dry-run
+setting. Nothing is queued until you press **Queue run**, so check it first. The priority isn't carried over. The address
+holds only the run's ID (`?from=<run_id>`); the inputs are read from the stored run.
+
+The form names what it couldn't fill in and leaves it out:
+
+- an input the task no longer has;
+- a value its field can't hold exactly, such as a choice that is gone, or a text with line breaks or an explicit `false`
+  for a check box, which only the console or the API can send;
+- the dry run, when the task no longer supports one. Queueing it would then be a real run.
+
+When the run isn't one of that repository's task, the form is empty and says so. The link is missing when the
+repository or the task is no longer there.
+
+### Finding runs
+
+The last run on a card, and a task's recent runs, count from the moment a run is queued, so they include runs that are
+waiting or never started. Each shows its status and when it began (UTC): queued, started or finished. *No recent
+runs* can also mean that they were deleted after `tasks.history_keep_days`.
+
+The **Runs** page can show one repository's runs, one status, or both: `/runs?repo=<repo>&status=<status>`. The page
+keeps the filter when it refreshes, and you can bookmark it. With a status chosen, only the table it belongs to shows. A
+repository that is no longer onboarded still works in the address, and `Recent` lists the latest 25 finished runs
+that match.
 
 ## Scripts
 

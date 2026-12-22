@@ -2,16 +2,28 @@
 
 import html
 import re
+from html.parser import HTMLParser
 from pathlib import Path
+from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
 
 from helpers.app import dead_run, make_app, running_worker, write_output
-from helpers.repos import manifest, onboard_tool_repo, repo_entry, write_contract_dir, write_repo, write_tool_repo
+from helpers.repos import (
+    inputs_manifest,
+    manifest,
+    onboard_inputs_repo,
+    onboard_tool_repo,
+    repo_entry,
+    write_contract_dir,
+    write_repo,
+    write_tool_repo,
+)
 from project_action_hub import tasks
 from project_action_hub.core.exceptions import ConfigError
 from project_action_hub.core.logging import LogContext
+from project_action_hub.core.tasking import RunRecord, RunStatus
 from project_action_hub.interfaces import web
 from project_action_hub.interfaces.web.app import OTHER, by_category, run_title
 
@@ -288,10 +300,10 @@ def test_task_page_shows_a_field_per_input_and_a_dry_run_box(tmp_path: Path) -> 
 
     # Assert
     assert '<form class="panel" method="post" action="/repos/Tool-Repo/tasks/make">' in text
-    assert 'name="count" type="number" step="1"' in text
+    assert 'name="input.count" type="number" step="1"' in text
     assert 'min="0"' in text
-    assert 'name="sleep" type="number" step="any"' in text
-    assert 'name="bad_events" type="checkbox" value="true"' in text
+    assert 'name="input.sleep" type="number" step="any"' in text
+    assert 'name="input.bad_events" type="checkbox" value="true"' in text
     assert '<span class="required" title="required">*</span>' in text
     assert 'name="dry_run" value="true"' in text
 
@@ -324,7 +336,7 @@ def test_task_form_queues_a_run_and_redirects_to_it(tmp_path: Path) -> None:
     # Act
     response = http.post(
         "/repos/Tool-Repo/tasks/make",
-        data={"count": "2", "sleep": "", "bad_events": "true", "dry_run": "true"},
+        data={"input.count": "2", "input.sleep": "", "input.bad_events": "true", "dry_run": "true"},
         headers=SAME_SITE,
     )
 
@@ -338,9 +350,13 @@ def test_task_form_queues_a_run_and_redirects_to_it(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("task", "data", "message"),
     [
-        pytest.param("make", {"count": "x"}, "count: &#39;x&#39; isn&#39;t a whole number", id="unreadable"),
-        pytest.param("make", {"count": "-1"}, "-1 is less than the minimum of 0", id="out-of-range"),
+        pytest.param("make", {"input.count": "x"}, "count: &#39;x&#39; isn&#39;t a whole number", id="unreadable"),
+        pytest.param("make", {"input.count": "-1"}, "-1 is less than the minimum of 0", id="out-of-range"),
         pytest.param("make", {}, "&#39;count&#39; is a required property", id="missing"),
+        pytest.param(
+            "make", {"input.count": "1", "priority": "1.5"}, "&#39;1.5&#39; isn&#39;t a whole number", id="priority"
+        ),
+        pytest.param("make", {"input.count": "1", "priority": "9" * 20}, "is too large", id="huge-priority"),
         pytest.param("hello", {"dry_run": "true"}, "hello has no dry run", id="no-dry-run"),
     ],
 )
@@ -363,18 +379,21 @@ def test_task_form_bad_request_shows_the_form_again_with_the_error(
 def test_task_form_bad_request_keeps_what_was_entered(tmp_path: Path) -> None:
     # Act
     response = repo_client(tmp_path)[0].post(
-        "/repos/Tool-Repo/tasks/make", data={"count": "x", "bad_events": "true", "dry_run": "true"}, headers=SAME_SITE
+        "/repos/Tool-Repo/tasks/make",
+        data={"input.count": "x", "input.bad_events": "true", "dry_run": "true", "priority": "7"},
+        headers=SAME_SITE,
     )
 
     # Assert
-    assert 'name="count" type="number" step="1" value="x"' in response.text
-    assert 'name="bad_events" type="checkbox" value="true" checked' in response.text
+    assert 'name="input.count" type="number" step="1" value="x"' in response.text
+    assert 'name="input.bad_events" type="checkbox" value="true" checked' in response.text
     assert 'name="dry_run" value="true" checked' in response.text
+    assert 'name="priority" type="number" step="1" value="7"' in response.text
 
 
 def test_task_form_from_another_site_is_refused(tmp_path: Path) -> None:
     # Act
-    response = repo_client(tmp_path)[0].post("/repos/Tool-Repo/tasks/make", data={"count": "1"})
+    response = repo_client(tmp_path)[0].post("/repos/Tool-Repo/tasks/make", data={"input.count": "1"})
 
     # Assert
     assert response.status_code == 403
@@ -690,3 +709,355 @@ def test_runs_page_lists_a_dead_run_as_failed(tmp_path: Path) -> None:
     # Assert
     assert text.index("<h2>Recent</h2>") < text.index(run_id)
     assert "[abandoned]" in text
+
+
+# Run again
+
+
+class PostedForm(HTMLParser):
+    """The fields of a page's POST form for a task, as a browser would send them."""
+
+    def __init__(self, page: str) -> None:
+        super().__init__()
+        self.data: dict[str, str] = {}
+        self._inside = False
+        self._select = self._textarea = ""
+        self.feed(page)
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        values = {name: value or "" for name, value in attrs}
+        if tag == "form":
+            self._inside = "/tasks/" in values.get("action", "")
+        if not self._inside:
+            return
+        if tag == "input" and (values.get("type") != "checkbox" or "checked" in values):
+            self.data[values["name"]] = values["value"]
+        elif tag == "textarea":
+            self._textarea = values["name"]
+            self.data[self._textarea] = ""
+        elif tag == "select":
+            self._select = values["name"]
+        elif tag == "option" and (self._select not in self.data or "selected" in values):
+            self.data[self._select] = values["value"]
+
+    def handle_data(self, data: str) -> None:
+        if self._textarea:
+            self.data[self._textarea] += data
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "textarea":
+            self._textarea = ""
+        elif tag == "form":
+            self._inside = False
+
+
+EVERY = "/repos/Inputs-Repo/tasks/every"
+
+
+def inputs_client(tmp_path: Path) -> tuple[TestClient, tasks.App]:
+    """A client whose app has the repository that takes every type of input onboarded."""
+    onboard_inputs_repo(tmp_path)
+    return client(tmp_path)
+
+
+def queue_every(app: tasks.App, inputs: dict[str, Any], *, dry_run: bool = False) -> RunRecord:
+    return tasks.queue_repo_task(app, "Inputs-Repo", "every", inputs, ctx=LogContext.start(), dry_run=dry_run)
+
+
+def make_run(app: tasks.App, task: str = "make") -> RunRecord:
+    inputs = {"count": 1} if task == "make" else {}
+    return tasks.queue_repo_task(app, "Tool-Repo", task, inputs, ctx=LogContext.start())
+
+
+@pytest.mark.parametrize(
+    "inputs",
+    [
+        pytest.param({}, id="nothing-optional"),
+        pytest.param({"name": 'a "b" <c> & é'}, id="text"),
+        pytest.param({"count": -2}, id="integer"),
+        pytest.param({"count": 0}, id="zero"),
+        pytest.param({"ratio": 0.1}, id="number"),
+        pytest.param({"ratio": 1e-07}, id="small-number"),
+        pytest.param({"tone": "bright"}, id="text-enum"),
+        pytest.param({"scale": 1.0}, id="number-enum-written-as-a-whole-number"),
+        pytest.param({"scale": 2.5}, id="number-enum"),
+        pytest.param({"overwrite": True}, id="ticked-box"),
+        pytest.param({"upload": False}, id="false-when-the-default-is-true"),
+        pytest.param({"upload": True}, id="true-when-the-default-is-true"),
+        pytest.param({"tags": ["x y", "<z>", "&amp;"]}, id="text-array"),
+        pytest.param({"sizes": [3, 0, -1]}, id="integer-array"),
+        pytest.param({"priority": "high", "dry_run": True}, id="named-like-run-options"),
+    ],
+)
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_run_again_form_submitted_unchanged_queues_the_same_run(
+    tmp_path: Path, inputs: dict[str, Any], dry_run: bool
+) -> None:
+    # Arrange
+    http, app = inputs_client(tmp_path)
+    first = queue_every(app, {"name": "n", **inputs}, dry_run=dry_run)
+
+    # Act
+    page = http.get(f"{EVERY}?from={first.run_id}").text
+    response = http.post(EVERY, data=PostedForm(page).data, headers=SAME_SITE)
+
+    # Assert
+    assert response.status_code == 303
+    again = app.queue.get(response.headers["location"].rsplit("/", 1)[1])
+    assert again.run_id != first.run_id
+    assert (again.params, again.dry_run, again.priority) == (first.params, dry_run, 0)
+    assert "left out" not in page
+
+
+def test_run_again_link_carries_only_the_run_id_and_queues_nothing(tmp_path: Path) -> None:
+    # Arrange
+    http, app = inputs_client(tmp_path)
+    run = queue_every(app, {"name": "secret text"})
+
+    # Act
+    link = re.search(r'<a class="button" href="([^"]+)">Run again</a>', http.get(f"/runs/{run.run_id}").text)
+    assert link is not None
+    page = http.get(link.group(1))
+
+    # Assert
+    assert link.group(1) == f"{EVERY}?from={run.run_id}"
+    assert 'value="secret text"' in page.text
+    assert f'Filled in from <a href="/runs/{run.run_id}">' in page.text
+    assert [r.run_id for r in app.queue.queued()] == [run.run_id]
+
+
+@pytest.mark.parametrize("source", ["unknown", "other-task", "other-repo", "not-a-repo-task"])
+def test_run_again_from_a_run_of_something_else_shows_the_empty_form(tmp_path: Path, source: str) -> None:
+    # Arrange: two repositories with the same tasks
+    entries = [repo_entry(write_tool_repo(tmp_path / name, name), name) for name in ("Tool-Repo", "Other-Repo")]
+    write_contract_dir(tmp_path / "contract", entries)
+    http, app = client(tmp_path)
+    ctx = LogContext.start()
+    if source == "unknown":
+        run_id = "run-<b>nope"
+    elif source == "other-task":
+        run_id = make_run(app, "hello").run_id
+    elif source == "other-repo":
+        run_id = tasks.queue_repo_task(app, "Other-Repo", "make", {"count": 7}, ctx=ctx, dry_run=True).run_id
+    else:
+        run_id = app.queue.submit("greet", ctx=ctx).run_id
+
+    # Act
+    response = http.get("/repos/Tool-Repo/tasks/make", params={"from": run_id})
+
+    # Assert
+    assert response.status_code == 200
+    assert "isn&#39;t a run of Tool-Repo make, so the form is empty." in response.text
+    assert "Filled in from" not in response.text
+    assert set(PostedForm(response.text).data.values()) == {""}
+    assert "<b>nope" not in response.text
+
+
+def test_run_again_names_what_the_changed_task_cant_take(tmp_path: Path) -> None:
+    # Arrange: after the run, one input goes, one enum loses the value used, and the dry run goes
+    root = onboard_inputs_repo(tmp_path)
+    http, app = client(tmp_path)
+    run = queue_every(app, {"name": "n", "tone": "calm", "sizes": [1]}, dry_run=True)
+    document = inputs_manifest()
+    task = document["tasks"][0]
+    del task["inputs"]["properties"]["sizes"]
+    task["inputs"]["properties"]["tone"]["enum"] = ["bright"]
+    task["supports_dry_run"] = False
+    write_repo(root, document)
+    http.post("/repos/reload", headers=SAME_SITE)
+
+    # Act
+    text = http.get(f"{EVERY}?from={run.run_id}").text
+
+    # Assert
+    assert "<li>sizes is no longer an input of this task, so it was left out.</li>" in text
+    assert "<li>tone can&#39;t be entered here as that run had it, so it was left out.</li>" in text
+    assert "this would be a real run" in text
+    data = PostedForm(text).data
+    assert (data["input.name"], data["input.tone"]) == ("n", "")
+    assert "dry_run" not in data
+
+
+@pytest.mark.parametrize("gone", ["repo", "task", "catalog"])
+def test_run_page_of_a_task_that_is_gone_has_no_run_again_link(tmp_path: Path, gone: str) -> None:
+    # Arrange
+    root = onboard_inputs_repo(tmp_path)
+    run = queue_every(client(tmp_path)[1], {"name": "n"})
+    if gone == "repo":
+        write_contract_dir(tmp_path / "contract")
+    elif gone == "task":
+        document = inputs_manifest()
+        document["tasks"][0]["name"] = "renamed"
+        write_repo(root, document)
+    else:
+        (tmp_path / "contract" / "repos.json").write_text("not json", encoding="utf-8")
+
+    # Act
+    response = client(tmp_path)[0].get(f"/runs/{run.run_id}")
+
+    # Assert
+    assert response.status_code == 200
+    assert "Inputs-Repo · every" in response.text
+    assert "Run again" not in response.text
+
+
+def test_task_form_priority_is_the_runs_and_never_the_input_of_that_name(tmp_path: Path) -> None:
+    # Arrange
+    http, app = inputs_client(tmp_path)
+
+    # Act
+    response = http.post(
+        EVERY,
+        data={"input.name": "n", "input.priority": "high", "input.dry_run": "true", "priority": "6"},
+        headers=SAME_SITE,
+    )
+
+    # Assert
+    run = app.queue.get(response.headers["location"].rsplit("/", 1)[1])
+    assert (run.priority, run.dry_run) == (6, False)
+    assert run.params["inputs"] == {"name": "n", "priority": "high", "dry_run": True}
+
+
+# Last runs
+
+
+def last_runs(page: str) -> list[str]:
+    """Each card's last-run line, as text."""
+    lines = re.findall(r'<p class="last-run muted">(.*?)</p>', page, re.DOTALL)
+    return [" ".join(re.sub(r"<[^>]+>", " ", line).split()) for line in lines]
+
+
+def test_repo_page_shows_each_tasks_last_run_queued_ones_included(tmp_path: Path) -> None:
+    # Arrange: the older run finished, the newer one never started
+    http, app = repo_client(tmp_path)
+    app.queue.cancel(make_run(app).run_id, ctx=LogContext.start())
+    newest = make_run(app)
+
+    # Act
+    text = http.get("/repos/Tool-Repo").text
+
+    # Assert
+    when = newest.created_at[:16].replace("T", " ")
+    assert last_runs(text) == [f"Last run: queued {when} UTC", "No recent runs"]
+    assert f'<a href="/runs/{newest.run_id}"><span class="status queued">' in text
+
+
+def test_home_shows_each_repositorys_last_run(tmp_path: Path) -> None:
+    # Arrange
+    entries = [repo_entry(write_tool_repo(tmp_path / name, name), name) for name in ("Tool-Repo", "Other-Repo")]
+    write_contract_dir(tmp_path / "contract", entries)
+    http, app = client(tmp_path)
+    make_run(app)
+    newest = make_run(app, "hello")
+    tasks.run_here(app, newest.run_id)
+
+    # Act
+    text = http.get("/").text
+
+    # Assert
+    first, second = last_runs(text)
+    assert first.startswith("Last run: succeeded ")
+    assert second == "No recent runs"
+    assert f'<a href="/runs/{newest.run_id}">' in text
+
+
+@pytest.mark.parametrize("path", ["/", "/repos/Tool-Repo", "/repos/Tool-Repo/tasks/make"])
+def test_last_run_that_died_shows_as_failed(tmp_path: Path, path: str) -> None:
+    # Arrange
+    http, app = repo_client(tmp_path)
+    dead_run(app, make_run(app))
+
+    # Act
+    text = http.get(path).text
+
+    # Assert
+    assert '<span class="status failed">failed</span>' in text
+
+
+def test_task_page_lists_its_latest_runs_newest_first(tmp_path: Path) -> None:
+    # Arrange
+    http, app = repo_client(tmp_path)
+    runs = [make_run(app).run_id for _ in range(6)]
+    make_run(app, "hello")
+
+    # Act
+    text = http.get("/repos/Tool-Repo/tasks/make").text
+
+    # Assert
+    listed = re.findall(r'<li>\s*<a href="/runs/([^"]+)">', text)
+    assert listed == runs[:0:-1]
+
+
+# Filtering the Runs page
+
+
+def shown_runs(page: str) -> tuple[list[str], set[str]]:
+    """The page's table headings and the IDs of the runs in the tables."""
+    headings = re.findall(r"<h2>(Running|Queued|Recent)</h2>", page)
+    return headings, set(re.findall(r'<td><a href="/runs/([^"]+)">', page))
+
+
+def test_runs_page_filters_by_repository_and_status(tmp_path: Path) -> None:
+    # Arrange
+    entries = [repo_entry(write_tool_repo(tmp_path / name, name), name) for name in ("Tool-Repo", "Other-Repo")]
+    write_contract_dir(tmp_path / "contract", entries)
+    http, app = client(tmp_path)
+
+    def run(repo: str, status: RunStatus) -> str:
+        run_id = tasks.queue_repo_task(app, repo, "hello", ctx=LogContext.start()).run_id
+        if status is not RunStatus.QUEUED:
+            app.engine.store.claim(run_id, worker_id="w-live", host="h")
+        if status not in (RunStatus.QUEUED, RunStatus.RUNNING):
+            app.engine.store.finish(run_id, status)
+        return run_id
+
+    ours = {status: run("Tool-Repo", status) for status in RunStatus}
+    theirs = {status: run("Other-Repo", status) for status in RunStatus}
+    greet = app.queue.submit("greet", ctx=LogContext.start()).run_id
+
+    # Act
+    with running_worker(app):
+        pages = {
+            query: shown_runs(http.get(f"/runs{query}").text)
+            for query in (
+                "?repo=&status=",
+                "?repo=Tool-Repo",
+                "?status=queued",
+                "?status=failed",
+                "?repo=Tool-Repo&status=running",
+                "?repo=Tool-Repo&status=cancelled",
+                "?repo=Gone",
+            )
+        }
+
+    # Assert
+    every = ["Running", "Queued", "Recent"]
+    assert pages == {
+        "?repo=&status=": (every, {*ours.values(), *theirs.values(), greet}),
+        "?repo=Tool-Repo": (every, set(ours.values())),
+        "?status=queued": (["Queued"], {ours[RunStatus.QUEUED], theirs[RunStatus.QUEUED], greet}),
+        "?status=failed": (["Recent"], {ours[RunStatus.FAILED], theirs[RunStatus.FAILED]}),
+        "?repo=Tool-Repo&status=running": (["Running"], {ours[RunStatus.RUNNING]}),
+        "?repo=Tool-Repo&status=cancelled": (["Recent"], {ours[RunStatus.CANCELLED]}),
+        "?repo=Gone": (every, set()),
+    }
+
+
+def test_runs_page_filter_stays_chosen_and_survives_the_refresh(tmp_path: Path) -> None:
+    # Act
+    text = repo_client(tmp_path)[0].get("/runs", params={"repo": "<Gone>", "status": "failed"}).text
+
+    # Assert: a refresh without an address of its own loads this one again, query included
+    assert '<meta http-equiv="refresh" content="10">' in text
+    assert '<option value="failed" selected>' in text
+    assert '<option value="&lt;Gone&gt;" selected>&lt;Gone&gt; (not onboarded)</option>' in text
+    assert '<a href="/runs">Show all</a>' in text
+
+
+def test_runs_page_unknown_status_is_refused(tmp_path: Path) -> None:
+    # Act
+    response = client(tmp_path)[0].get("/runs?status=lost")
+
+    # Assert
+    assert response.status_code == 422
+    assert "No run status &#39;lost&#39;" in response.text

@@ -132,7 +132,10 @@ Every hour the worker removes:
 | `repo_run_logs` | line for the run's page: the events' messages and errors, and what ActionHub noticed |
 
 The `repo_*` tables come from the `repo_tasks` migrations (`src/project_action_hub/ops/repo_tasks/migrations/`) and
-are deleted with their run.
+are deleted with their run. `repo_runs` has a run's row only once its command starts, so a repository's latest runs
+are looked up in `task_runs`, by the repository and task in its `params`. The same migrations index those:
+`ix_task_runs_repo` (repository, created) and `ix_task_runs_repo_task` (repository, task, created), both for
+`repo-task` runs only.
 
 Migrations are numbered SQL files in `src/project_action_hub/core/db/migrations/`, applied in order at startup; a feature
 with its own tables adds its own folder to `tasks.MIGRATIONS` (see [Adding a task](../template/adding-a-task.md)).

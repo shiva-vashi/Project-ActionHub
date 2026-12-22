@@ -5,12 +5,13 @@ import sqlite3
 import threading
 from contextlib import closing
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from helpers.app import dead_run, make_app, make_config_dir, running_worker, write_output
 from helpers.engine import build_registry
-from helpers.repos import onboard_tool_repo, repo_entry, write_contract_dir, write_repo
+from helpers.repos import onboard_tool_repo, repo_entry, write_contract_dir, write_repo, write_tool_repo
 from project_action_hub import tasks
 from project_action_hub.core.exceptions import OutputNotFoundError, RepoNotFoundError, UnknownTaskError
 from project_action_hub.core.logging import LogContext, shutdown_logging
@@ -418,3 +419,88 @@ def test_wait_for_returns_when_the_run_died_with_its_worker(tmp_path: Path) -> N
 
     # Assert
     assert (record.status, record.error_code) == (RunStatus.FAILED, "abandoned")
+
+
+# A repository's latest runs
+
+
+def queue_hello(app: tasks.App, repo: str = "Tool-Repo") -> str:
+    return tasks.queue_repo_task(app, repo, "hello", ctx=CTX).run_id
+
+
+def two_repos(tmp_path: Path) -> tasks.App:
+    entries = [repo_entry(write_tool_repo(tmp_path / name, name), name) for name in ("Tool-Repo", "Other-Repo")]
+    write_contract_dir(tmp_path / "contract", entries)
+    return make_app(tmp_path)
+
+
+def test_last_runs_are_the_newest_whatever_their_status(tmp_path: Path) -> None:
+    # Arrange: the newest run of each is still queued, so it has no repo_runs row
+    app = two_repos(tmp_path)
+    tasks.run_here(app, queue_make(app))
+    make = queue_make(app)
+    hello = queue_hello(app)
+    app.queue.submit("greet", ctx=CTX)
+
+    # Act
+    by_repo = tasks.last_repo_runs(app, ["Tool-Repo", "Other-Repo"])
+    by_task = tasks.last_task_runs(app, "Tool-Repo", ["make", "hello", "gone"])
+    other = tasks.last_task_runs(app, "Other-Repo", ["make"])
+
+    # Assert
+    assert {name: run.run_id for name, run in by_repo.items()} == {"Tool-Repo": hello}
+    assert {name: run.run_id for name, run in by_task.items()} == {"make": make, "hello": hello}
+    assert other == {}
+    assert tasks.last_repo_runs(app, []) == {}
+
+
+def test_repo_runs_filters_by_task_and_status_newest_first(tmp_path: Path) -> None:
+    # Arrange
+    app = two_repos(tmp_path)
+    first, second, hello = queue_make(app), queue_make(app), queue_hello(app)
+    queue_hello(app, "Other-Repo")
+    app.queue.cancel(first, ctx=CTX)
+
+    def ids(task: str | None = None, *, statuses: tuple[RunStatus, ...] = (), limit: int = 9) -> list[str]:
+        return [run.run_id for run in tasks.repo_runs(app, "Tool-Repo", task, statuses=statuses, limit=limit)]
+
+    # Act / Assert
+    assert ids() == [hello, second, first]
+    assert ids(limit=1) == [hello]
+    assert ids("make") == [second, first]
+    assert ids(statuses=(RunStatus.CANCELLED, RunStatus.FAILED)) == [first]
+    assert ids("make", statuses=(RunStatus.QUEUED,)) == [second]
+
+
+def test_latest_runs_are_found_through_the_indexes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Arrange: explain every query the store runs, on an app with some history
+    app = two_repos(tmp_path)
+    queue_make(app)
+    plans: list[str] = []
+
+    class Explaining(sqlite3.Connection):
+        def execute(self, sql: str, *args: Any) -> sqlite3.Cursor:
+            if sql.startswith("SELECT"):
+                plans.append(" | ".join(str(row[3]) for row in super().execute(f"EXPLAIN QUERY PLAN {sql}", *args)))
+            return super().execute(sql, *args)
+
+    def connect(path: Path) -> sqlite3.Connection:
+        conn = sqlite3.connect(path, factory=Explaining)
+        conn.row_factory = sqlite3.Row
+        return conn
+
+    monkeypatch.setattr("project_action_hub.ops.repo_tasks.store.connect", connect)
+
+    # Act
+    tasks.last_repo_runs(app, ["Tool-Repo"])
+    tasks.last_task_runs(app, "Tool-Repo", ["make"])
+    tasks.repo_runs(app, "Tool-Repo", limit=5)
+    tasks.repo_runs(app, "Tool-Repo", "make", limit=5)
+
+    # Assert: no query reads the whole history or sorts it
+    indexes = ["ix_task_runs_repo", "ix_task_runs_repo_task", "ix_task_runs_repo", "ix_task_runs_repo_task"]
+    assert len(plans) == len(indexes)
+    for plan, index in zip(plans, indexes, strict=True):
+        assert f"INDEX {index} (" in plan
+        assert "SCAN task_runs" not in plan
+        assert "TEMP B-TREE" not in plan

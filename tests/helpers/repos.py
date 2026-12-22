@@ -191,6 +191,50 @@ def tool_manifest(name: str = "Tool-Repo") -> dict[str, Any]:
     }
 
 
+# A repository with one task that takes every type of input, two of them named like the run options of the web UI's
+# form. Its script prints the inputs it was given.
+INPUTS_SCRIPT = "import sys\nprint(sys.argv[1:])\n"
+EVERY_INPUT: dict[str, Any] = {
+    "name": {"type": "string", "description": "Any text"},
+    "count": {"type": "integer", "description": "A whole number", "default": 3},
+    "ratio": {"type": "number", "description": "Any number"},
+    "tone": {"type": "string", "description": "One of a few words", "enum": ["calm", "bright"]},
+    "scale": {"type": "number", "description": "One of a few numbers", "enum": [1, 2.5]},
+    "overwrite": {"type": "boolean", "description": "Off unless ticked"},
+    "upload": {"type": "boolean", "description": "On unless switched off", "default": True},
+    "tags": {"type": "array", "description": "Some words", "items": {"type": "string"}},
+    "sizes": {"type": "array", "description": "Some whole numbers", "items": {"type": "integer"}},
+    "priority": {"type": "string", "description": "An input that shares a run option's name"},
+    "dry_run": {"type": "boolean", "description": "Another one"},
+}
+
+
+def inputs_manifest(name: str = "Inputs-Repo") -> dict[str, Any]:
+    """The manifest of a repository whose task `every` takes EVERY_INPUT; `name` is required."""
+    return {
+        "schema_version": "1",
+        "app": {"name": name, "description": "Takes every type of input."},
+        "invoke": {"command": [sys.executable, "inputs.py"], "dry_run_args": ["--dry-run"]},
+        "tasks": [
+            {
+                "name": "every",
+                "description": "Print the inputs",
+                "argv": ["{inputs_json}"],
+                "inputs": {"type": "object", "required": ["name"], "properties": copy.deepcopy(EVERY_INPUT)},
+                "supports_dry_run": True,
+            }
+        ],
+    }
+
+
+def onboard_inputs_repo(project_dir: Path, name: str = "Inputs-Repo") -> Path:
+    """The repository of inputs_manifest() in `project_dir`/repos, the only one onboarded. Returns its folder."""
+    root = write_repo(project_dir / "repos" / name, inputs_manifest(name))
+    (root / "inputs.py").write_text(INPUTS_SCRIPT, encoding="utf-8")
+    write_contract_dir(project_dir / "contract", [repo_entry(root, name)])
+    return root
+
+
 def write_tool_repo(folder: Path, name: str = "Tool-Repo") -> Path:
     """The tool repository at `folder`: its manifest and tool.py. Returns the folder."""
     write_repo(folder, tool_manifest(name))

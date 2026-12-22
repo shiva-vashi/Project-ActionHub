@@ -12,12 +12,13 @@ from project_action_hub.ops.repo_tasks.runner import (
     repo_environment,
     run_repo_task,
 )
-from project_action_hub.ops.repo_tasks.store import RepoRunItem, RepoRunLog, RepoRunProgress, RepoRunStore
+from project_action_hub.ops.repo_tasks.store import REPO_TASK, RepoRunItem, RepoRunLog, RepoRunProgress, RepoRunStore
 
 MIGRATIONS = MigrationSource("repo_tasks", files("project_action_hub.ops.repo_tasks").joinpath("migrations"))
 
 __all__ = [
     "MIGRATIONS",
+    "REPO_TASK",
     "OutputStream",
     "RepoRunError",
     "RepoRunItem",

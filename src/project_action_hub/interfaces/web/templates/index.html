@@ -21,6 +21,7 @@
     {% if repo.problems %}
     <ul class="problems">{% for problem in repo.problems %}<li>{{ problem }}</li>{% endfor %}</ul>
     {% endif %}
+    {% with run = last_runs.get(repo.name) %}{% include "_last_run.html" %}{% endwith %}
     <p class="path">{{ repo.path }}</p>
     <p class="muted">Onboarded {{ repo.onboarded }}</p>
   </article>

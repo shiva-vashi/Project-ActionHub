@@ -48,6 +48,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Whether a worker is running: every page's sidebar shows how many are, and without one the **Runs** page and a queued
   run's page say so, with the command that starts one. `queue` prints it too (its `--json` output is unchanged), and the
   API's `GET /health` returns the count as `workers` ([Running the app](docs/operations/running.md#worker)).
+- **Run again** on a repository task run's page: opens the task's form filled in with that run's inputs and dry-run
+  setting, to check and queue. It names every input it couldn't fill in
+  ([Running the app](docs/operations/running.md#running-a-task-again)).
+- The web UI shows how tasks last went: the last run on each repository's and task's card, and a task's last 5 runs under
+  its form. Two new indexes on `task_runs` find them, added when the app next starts
+  ([Running the app](docs/operations/running.md#finding-runs)).
+- The **Runs** page filters by repository and status (`/runs?repo=&status=`) and keeps the filter when it refreshes
+  ([Running the app](docs/operations/running.md#finding-runs)).
+- A repository task's form takes an optional priority ([Running the app](docs/operations/running.md#web-ui)).
 
 ### Changed
 
@@ -102,6 +111,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Fixed
 
+- A repository task's input called `dry_run` no longer clashes with the web form's **Dry run** box. Before, ticking that
+  input queued a dry run and dropped the input. The form now posts inputs as `input.<name>`
+  ([Running the app](docs/operations/running.md#web-ui)).
 - Runs started by the VS Code **Worker** launch configuration failed as abandoned ("exited with code 0 without
   recording a result"): the debugger started each run's process through debugpy, where it couldn't import the app.
   The configuration no longer debugs the runs' processes ([Running the app](docs/operations/running.md#scripts)).

@@ -4,12 +4,26 @@
 {% block content %}
 <h1>Runs</h1>
 {% if not workers %}{% include "_no_worker.html" %}{% endif %}
-<h2>Running</h2>
-{% with runs = running %}{% include "_runs.html" %}{% endwith %}
-<h2>Queued</h2>
-{% with runs = queued %}{% include "_runs.html" %}{% endwith %}
-<h2>Recent</h2>
-{% with runs = recent %}{% include "_runs.html" %}{% endwith %}
+{# The page's refresh reloads its own address, so the filter stays. #}
+<form class="filter" method="get" action="/runs">
+  <label>Repository
+  <select name="repo">
+    <option value="">All</option>
+    {% for known in sidebar_repos %}<option value="{{ known.name }}" {% if known.name == repo %}selected{% endif %}>{{ known.name }}</option>{% endfor %}
+    {% if repo and repo not in sidebar_repos | map(attribute="name") %}<option value="{{ repo }}" selected>{{ repo }} (not onboarded)</option>{% endif %}
+  </select></label>
+  <label>Status
+  <select name="status">
+    <option value="">Any</option>
+    {% for known in statuses %}<option value="{{ known }}" {% if known == status %}selected{% endif %}>{{ known }}</option>{% endfor %}
+  </select></label>
+  <button type="submit">Filter</button>
+  {% if repo or status %}<a href="/runs">Show all</a>{% endif %}
+</form>
+{% for heading, runs in groups %}
+<h2>{{ heading }}</h2>
+{% include "_runs.html" %}
+{% endfor %}
 <h2>Queue a run</h2>
 <p class="muted">Any registered task, with its inputs as JSON. A repository's tasks have their own forms under
 <a href="/">Repositories</a>.</p>

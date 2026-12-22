@@ -15,6 +15,11 @@
   </div>
 </div>
 {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+{% if repeated or notes %}
+<div class="notes repeat" role="status">
+  {%- if repeated %}Filled in from <a href="/runs/{{ repeated.run_id | urlencode }}">{{ repeated.run_id }}</a>. Check it, then queue it.{% endif %}
+  {% if notes %}<ul>{% for note in notes %}<li>{{ note }}</li>{% endfor %}</ul>{% endif %}</div>
+{% endif %}
 {% if task.rules %}
 <div class="notes"><strong>Rules</strong><ul>{% for rule in task.rules %}<li>{{ rule }}</li>{% endfor %}</ul></div>
 {% endif %}
@@ -24,7 +29,7 @@
   <div class="field">
     {% if field.widget == "checkbox" %}
     <label class="check" for="{{ id }}">
-      <input id="{{ id }}" name="{{ field.name }}" type="checkbox" value="true" {% if field.shown(values) == "true" %}checked{% endif %}>
+      <input id="{{ id }}" name="{{ field.form_name }}" type="checkbox" value="true" {% if field.shown(values) == "true" %}checked{% endif %}>
       {{ field.name }}{% if field.required %} <span class="required" title="required">*</span>{% endif %}
     </label>
     <span class="help">{{ field.description }}</span>
@@ -33,18 +38,18 @@
       <span class="help">{{ field.description }}{% if field.widget == "lines" %} One per line.{% endif %}{% if field.default is not none %} Default: <code>{{ field.placeholder }}</code>{% endif %}</span>
     </label>
     {% if field.widget == "select" %}
-    <select id="{{ id }}" name="{{ field.name }}" {% if field.required %}required{% endif %}>
+    <select id="{{ id }}" name="{{ field.form_name }}" {% if field.required %}required{% endif %}>
       {% for choice in field.choices %}
       <option value="{{ choice }}" {% if field.shown(values) == choice %}selected{% endif %}>{{ choice if choice else "(default)" }}</option>
       {% endfor %}
     </select>
     {% elif field.widget == "lines" %}
-    <textarea id="{{ id }}" name="{{ field.name }}" rows="4" placeholder="{{ field.placeholder }}" {% if field.required %}required{% endif %}>{{ field.shown(values) }}</textarea>
+    <textarea id="{{ id }}" name="{{ field.form_name }}" rows="4" placeholder="{{ field.placeholder }}" {% if field.required %}required{% endif %}>{{ field.shown(values) }}</textarea>
     {% elif field.widget == "number" %}
-    <input id="{{ id }}" name="{{ field.name }}" type="number" step="{{ field.step }}" value="{{ field.shown(values) }}" placeholder="{{ field.placeholder }}"
+    <input id="{{ id }}" name="{{ field.form_name }}" type="number" step="{{ field.step }}" value="{{ field.shown(values) }}" placeholder="{{ field.placeholder }}"
       {% if field.minimum is not none %}min="{{ field.minimum }}"{% endif %} {% if field.maximum is not none %}max="{{ field.maximum }}"{% endif %} {% if field.required %}required{% endif %}>
     {% else %}
-    <input id="{{ id }}" name="{{ field.name }}" type="text" value="{{ field.shown(values) }}" placeholder="{{ field.placeholder }}" {% if field.required %}required{% endif %}>
+    <input id="{{ id }}" name="{{ field.form_name }}" type="text" value="{{ field.shown(values) }}" placeholder="{{ field.placeholder }}" {% if field.required %}required{% endif %}>
     {% endif %}
     {% endif %}
   </div>
@@ -54,6 +59,20 @@
   {% if task.supports_dry_run %}
   <label class="check"><input type="checkbox" name="dry_run" value="true" {% if dry_run %}checked{% endif %}> Dry run: change nothing</label>
   {% endif %}
+  <div class="field">
+    <label for="run-priority">Priority of this run
+      <span class="help">Queued runs with a higher number start first. Default: <code>0</code></span>
+    </label>
+    <input id="run-priority" name="priority" type="number" step="1" value="{{ priority }}" placeholder="0">
+  </div>
   <div class="actions"><button class="primary" type="submit">Queue run</button></div>
 </form>
+<h2>Recent runs</h2>
+<ul class="recent">
+  {% for run in recent %}
+  <li>{% include "_run_line.html" %}</li>
+  {% else %}
+  <li class="muted">No recent runs</li>
+  {% endfor %}
+</ul>
 {% endblock %}

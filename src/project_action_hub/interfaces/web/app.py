@@ -3,8 +3,10 @@ run with its steps, a repository task's live progress and output, a cancel butto
 
     /                                the repositories, one card each; POST /repos/reload reads the catalog again
     /repos/<repo>                    a repository's tasks, by category
-    /repos/<repo>/tasks/<task>       a task's form, made from its inputs schema; POST queues a run
-    /runs                            running, queued and recent runs, and a form to queue any registered task
+    /repos/<repo>/tasks/<task>       a task's form, made from its inputs schema, and its latest runs; POST queues a
+                                     run. ?from=<run_id> fills the form in from that run of the task
+    /runs                            running, queued and recent runs, and a form to queue any registered task;
+                                     ?repo= and ?status= filter them
     /runs/<run_id>                   one run; /runs/<run_id>/progress is its progress and output, which the page polls
     /runs/<run_id>/output/<stream>   all of a repository task's stdout or stderr, as plain text
 
@@ -16,13 +18,13 @@ refused, so another site can't make the browser queue or cancel runs.
 """
 
 import json
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Any
 from urllib.parse import quote, urlsplit
 
-from fastapi import Depends, FastAPI, Form, HTTPException, Request, status
+from fastapi import Depends, FastAPI, Form, HTTPException, Query, Request, status
 from fastapi.params import Depends as Dependency
 from fastapi.responses import HTMLResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -41,12 +43,15 @@ from project_action_hub.core.exceptions import (
 )
 from project_action_hub.core.tasking import InvalidRequestError, RunRecord, RunStatus
 from project_action_hub.interfaces.http import add_common_middleware, plain_text, request_log
-from project_action_hub.interfaces.web.forms import fields_for, parse_inputs
+from project_action_hub.interfaces.web.forms import fields_for, parse_inputs, posted_inputs, prefill
 
 SOURCE = "web"
 TEMPLATES = Path(__file__).parent / "templates"
 STATIC = Path(__file__).parent / "static"
 RECENT = 25
+TASK_RECENT = 5  # a task's latest runs its form page lists
+FINISHED = (RunStatus.SUCCEEDED, RunStatus.FAILED, RunStatus.CANCELLED)
+MAX_PRIORITY = 2**63 - 1  # what the database's integer holds
 PROGRESS_LOG_LINES = 200  # a run's latest log lines its page shows
 OTHER = "Other"  # the group of tasks without a category
 ERROR_STATUS: dict[type[AppError], int] = {
@@ -97,9 +102,14 @@ class Pages:
         *,
         values: dict[str, str] | None = None,
         dry_run: bool = False,
+        priority: str = "",
         error: str = "",
+        repeated: RunRecord | None = None,
+        notes: Sequence[str] = (),
         code: int = status.HTTP_200_OK,
     ) -> HTMLResponse:
+        """The task's form. `repeated` is the run it's filled in from; `notes` say what couldn't be filled in."""
+        tasks.record_dead_runs(self.app, request_log(request))
         return self.page(
             request,
             "task.html",
@@ -109,7 +119,35 @@ class Pages:
             fields=fields_for(task.inputs),
             values=values or {},
             dry_run=dry_run,
+            priority=priority,
             error=error,
+            repeated=repeated,
+            notes=notes,
+            recent=tasks.repo_runs(self.app, repo.name, task.name, limit=TASK_RECENT),
+        )
+
+    def repeat_form(self, request: Request, repo: tasks.Repo, task: tasks.RepoTask, run_id: str) -> HTMLResponse:
+        """The task's form filled in from the run `run_id`, or empty, saying so, when it isn't a run of the task."""
+        try:
+            run = self.app.queue.get(run_id)
+        except RunNotFoundError:
+            run = None
+        if run is None or run_repo(run) != (repo.name, task.name):
+            note = f"The run to repeat isn't a run of {repo.name} {task.name}, so the form is empty."
+            return self.task_form(request, repo, task, notes=[note])
+        filled = prefill(fields_for(task.inputs), run.params.get("inputs", {}))
+        notes = [f"{name} is no longer an input of this task, so it was left out." for name in filled.removed]
+        notes += [f"{name} can't be entered here as that run had it, so it was left out." for name in filled.changed]
+        if run.dry_run and not task.supports_dry_run:
+            notes.append("That run was a dry run, but this task no longer has one: this would be a real run.")
+        return self.task_form(
+            request,
+            repo,
+            task,
+            values=filled.values,
+            dry_run=run.dry_run and task.supports_dry_run,
+            repeated=run,
+            notes=notes,
         )
 
 
@@ -121,6 +159,7 @@ def create_app(app: tasks.App) -> FastAPI:
     templates = Jinja2Templates(directory=TEMPLATES)
     templates.env.globals["run_title"] = run_title
     templates.env.globals["run_repo"] = run_repo
+    templates.env.globals["run_when"] = run_when
     pages = Pages(app=app, templates=templates)
     page = pages.page
 
@@ -137,16 +176,16 @@ def create_app(app: tasks.App) -> FastAPI:
     add_repo_routes(web, pages, Depends(same_origin))
 
     @web.get("/runs", response_class=HTMLResponse)
-    def runs_page(request: Request) -> HTMLResponse:
+    def runs_page(request: Request, repo: str = "", chosen: Annotated[str, Query(alias="status")] = "") -> HTMLResponse:
+        only = read_status(chosen)
         tasks.record_dead_runs(app, request_log(request))
         return page(
             request,
             "runs.html",
-            running=app.queue.running(),
-            queued=app.queue.queued(),
-            recent=[
-                r for r in app.queue.history(limit=RECENT) if r.status not in (RunStatus.QUEUED, RunStatus.RUNNING)
-            ],
+            groups=run_groups(app, repo, only),
+            repo=repo,
+            status=chosen,
+            statuses=[s.value for s in RunStatus],
             tasks=app.queue.tasks(),
         )
 
@@ -163,6 +202,7 @@ def create_app(app: tasks.App) -> FastAPI:
             result=None if record.result is None else json.dumps(record.result, indent=2),
             progress=tasks.repo_progress(app, run_id, log_limit=PROGRESS_LOG_LINES),
             output=output_tails(app, record),
+            can_repeat=can_repeat(app, record),
         )
 
     @web.get("/runs/{run_id}/progress", response_class=HTMLResponse)
@@ -192,16 +232,12 @@ def create_app(app: tasks.App) -> FastAPI:
             raise InvalidRequestError(f"Inputs aren't JSON: {exc}") from exc
         if not isinstance(values, dict):
             raise InvalidRequestError("Inputs must be a JSON object")
-        try:
-            chosen = int(priority) if priority.strip() else None
-        except ValueError as exc:
-            raise InvalidRequestError(f"Priority {priority!r} isn't a whole number") from exc
         record = app.queue.submit(
             task,
             values,
             ctx=request_log(request),
             scope=scope.strip() or None,
-            priority=chosen,
+            priority=read_priority(priority),
             dry_run=dry_run,
             source=SOURCE,
         )
@@ -227,7 +263,9 @@ def add_repo_routes(web: FastAPI, pages: Pages, same_origin: Dependency) -> None
     @web.get("/", response_class=HTMLResponse)
     def index(request: Request) -> HTMLResponse:
         repos = app.repos.repos()
-        return page(request, "index.html", repos=repos, loaded_at=app.repos.snapshot().loaded_at)
+        tasks.record_dead_runs(app, request_log(request))
+        last_runs = tasks.last_repo_runs(app, [repo.name for repo in repos])
+        return page(request, "index.html", repos=repos, loaded_at=app.repos.snapshot().loaded_at, last_runs=last_runs)
 
     @web.post("/repos/reload", dependencies=[same_origin])
     def reload(request: Request) -> Response:
@@ -238,20 +276,26 @@ def add_repo_routes(web: FastAPI, pages: Pages, same_origin: Dependency) -> None
     @web.get("/repos/{name}", response_class=HTMLResponse)
     def repo_page(request: Request, name: str) -> HTMLResponse:
         repo = app.repos.get(name)
-        return page(request, "repo.html", repo=repo, groups=by_category(repo.tasks))
+        tasks.record_dead_runs(app, request_log(request))
+        last_runs = tasks.last_task_runs(app, repo.name, [task.name for task in repo.tasks])
+        return page(request, "repo.html", repo=repo, groups=by_category(repo.tasks), last_runs=last_runs)
 
     @web.get("/repos/{name}/tasks/{task_name}", response_class=HTMLResponse)
-    def task_page(request: Request, name: str, task_name: str) -> HTMLResponse:
+    def task_page(
+        request: Request, name: str, task_name: str, run_id: Annotated[str, Query(alias="from")] = ""
+    ) -> HTMLResponse:
         repo = app.repos.get(name)
-        return pages.task_form(request, repo, repo.task(task_name))
+        task = repo.task(task_name)
+        return pages.repeat_form(request, repo, task, run_id) if run_id else pages.task_form(request, repo, task)
 
     @web.post("/repos/{name}/tasks/{task_name}", dependencies=[same_origin])
     async def queue_task(request: Request, name: str, task_name: str) -> Response:
         repo = app.repos.get(name)
         task = repo.task(task_name)
         posted = await request.form()
-        values = {key: value for key, value in posted.items() if isinstance(value, str)}
-        dry_run = values.pop("dry_run", "") == "true"
+        form = {key: value for key, value in posted.items() if isinstance(value, str)}
+        values = posted_inputs(form)
+        dry_run, priority = form.get("dry_run") == "true", form.get("priority", "")
         try:
             inputs = parse_inputs(fields_for(task.inputs), values)
             record = await run_in_threadpool(
@@ -261,16 +305,19 @@ def add_repo_routes(web: FastAPI, pages: Pages, same_origin: Dependency) -> None
                 task.name,
                 inputs,
                 ctx=request_log(request),
+                priority=read_priority(priority),
                 dry_run=dry_run,
                 source=SOURCE,
             )
         except InvalidRequestError as exc:  # show the form again, with what was entered
-            return pages.task_form(
+            return await run_in_threadpool(
+                pages.task_form,
                 request,
                 repo,
                 task,
                 values=values,
                 dry_run=dry_run,
+                priority=priority,
                 error=str(exc),
                 code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             )
@@ -283,6 +330,74 @@ def by_category(repo_tasks: Sequence[tasks.RepoTask]) -> list[tuple[str, list[ta
     for task in repo_tasks:
         groups.setdefault(task.category or OTHER, []).append(task)
     return sorted(groups.items(), key=lambda group: (group[0] == OTHER, group[0].lower()))
+
+
+def read_priority(text: str) -> int | None:
+    """A form's priority; None when it was left empty."""
+    if not text.strip():
+        return None
+    try:
+        priority = int(text)
+    except ValueError as exc:
+        raise InvalidRequestError(f"Priority {text!r} isn't a whole number") from exc
+    if abs(priority) > MAX_PRIORITY:
+        raise InvalidRequestError(f"Priority {text!r} is too large")
+    return priority
+
+
+def read_status(text: str) -> RunStatus | None:
+    """The status to show runs of; None for any."""
+    if not text:
+        return None
+    try:
+        return RunStatus(text)
+    except ValueError as exc:
+        raise InvalidRequestError(f"No run status {text!r}; use {', '.join(RunStatus)}") from exc
+
+
+def run_groups(app: tasks.App, repo: str, only: RunStatus | None) -> list[tuple[str, list[RunRecord]]]:
+    """The Runs page's tables, (heading, runs): running, queued and recent runs. With `repo`, that repository's runs;
+    with `only`, just the table of that status."""
+
+    def of_repo(runs: list[RunRecord]) -> list[RunRecord]:
+        return [run for run in runs if not repo or (run_repo(run) or ("", ""))[0] == repo]
+
+    groups: list[tuple[str, list[RunRecord]]] = []
+    if only in (None, RunStatus.RUNNING):
+        groups.append(("Running", of_repo(app.queue.running())))
+    if only in (None, RunStatus.QUEUED):
+        groups.append(("Queued", of_repo(app.queue.queued())))
+    if only is None or only in FINISHED:
+        groups.append(("Recent", recent_runs(app, repo, FINISHED if only is None else (only,))))
+    return groups
+
+
+def recent_runs(app: tasks.App, repo: str, statuses: Collection[RunStatus]) -> list[RunRecord]:
+    """The latest finished runs with one of `statuses`, of the repository `repo` or, when it's empty, of any task."""
+    if repo:
+        return tasks.repo_runs(app, repo, statuses=statuses, limit=RECENT)
+    if len(statuses) == 1:
+        return app.queue.history(status=next(iter(statuses)), limit=RECENT)
+    return [run for run in app.queue.history(limit=RECENT) if run.status in statuses]
+
+
+def can_repeat(app: tasks.App, run: RunRecord) -> bool:
+    """Whether the run is a repository task's, and that repository still has the task."""
+    repo = run_repo(run)
+    if repo is None:
+        return False
+    try:
+        app.repos.get(repo[0]).task(repo[1])
+    except RepoNotFoundError, UnknownTaskError, RepoCatalogError:
+        return False
+    return True
+
+
+def run_when(run: RunRecord) -> str:
+    """When the run's status began, to the minute: `2026-12-12 10:00 UTC`."""
+    started = None if run.status is RunStatus.QUEUED else run.started_at  # a queued retry has its last attempt's
+    moment = run.finished_at or started or run.created_at
+    return f"{moment[:16].replace('T', ' ')} UTC"
 
 
 def run_repo(run: RunRecord) -> tuple[str, str] | None:
